@@ -202,4 +202,41 @@ router.get("/download-thumbnail/:filename", (req, res) => {
   });
 });
 
+router.get("/video/:filename", (req, res) => {
+  const requestedFilename = req.params.filename;
+
+  if (typeof requestedFilename !== "string") {
+    res.status(400).json({
+      success: false,
+      message: "Invalid video filename",
+    });
+    return;
+  }
+
+  const filename = path.basename(requestedFilename);
+
+  if (
+    filename !== requestedFilename ||
+    !/^[a-zA-Z0-9_-]+\.(mp4|mov|mkv|webm)$/i.test(filename)
+  ) {
+    res.status(400).json({
+      success: false,
+      message: "Invalid video filename",
+    });
+    return;
+  }
+
+  const videoPath = path.resolve("uploads", filename);
+
+  if (!fs.existsSync(videoPath)) {
+    res.status(404).json({
+      success: false,
+      message: "Video not found",
+    });
+    return;
+  }
+
+  res.sendFile(videoPath);
+});
+
 export default router;
