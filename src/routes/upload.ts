@@ -32,6 +32,9 @@ const upload = multer({
   storage,
   limits: {
     fileSize: 500 * 1024 * 1024,
+    files: 1,
+    fields: 0,
+    parts: 1,
   },
   fileFilter: (_req, file, callback) => {
     const allowedTypes: Record<string, string[]> = {

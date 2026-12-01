@@ -1,5 +1,4 @@
 import {
-  getAllJobs,
   claimNextJob,
   updateJobStatus,
   updateJobResult,
@@ -16,32 +15,29 @@ import {
 let isProcessing = false;
 
 async function recoverStuckJobs(): Promise<void> {
-  const jobs = await getAllJobs();
+  const { pool } = await import("../config/database.js");
 
-  for (const job of jobs) {
-    if (
-      job.status === "processing" &&
-      job.attempts < job.maxAttempts
-    ) {
-      // Recovery is handled using the database lock timestamp.
-      // Only recover jobs whose lock is older than 5 minutes.
-      const result = await import("../config/database.js");
+  const result = await pool.query(
+    `UPDATE video_jobs
+     SET status = CASE
+           WHEN attempts >= max_attempts THEN 'failed'
+           ELSE 'queued'
+         END,
+         progress = 0,
+         current_stage = CASE
+           WHEN attempts >= max_attempts
+             THEN 'Failed - maximum attempts reached'
+           ELSE 'Recovered after restart'
+         END,
+         locked_at = NULL
+     WHERE status = 'processing'
+       AND locked_at < NOW() - INTERVAL '5 minutes'
+     RETURNING id, status`
+  );
 
-      await result.pool.query(
-        `UPDATE video_jobs
-         SET status = 'queued',
-             progress = 0,
-             current_stage = 'Recovered after restart',
-             locked_at = NULL
-         WHERE id = $1
-           AND status = 'processing'
-           AND locked_at < NOW() - INTERVAL '5 minutes'`,
-        [job.id]
-      );
-    }
-  }
-
-  console.log("Stuck job recovery check completed");
+  console.log(
+    `Job recovery completed: ${result.rowCount ?? 0} jobs recovered`
+  );
 }
 
 export async function processJobs(): Promise<void> {
@@ -67,9 +63,15 @@ export async function processJobs(): Promise<void> {
         await updateJobResult(
           job.id,
           {
-            duration: videoInfo.duration,
-            size: videoInfo.size,
-            format: videoInfo.format,
+            ...(videoInfo.duration !== undefined && {
+              duration: videoInfo.duration,
+            }),
+            ...(videoInfo.size !== undefined && {
+              size: videoInfo.size,
+            }),
+            ...(videoInfo.format !== undefined && {
+              format: videoInfo.format,
+            }),
           },
           thumbnail
         );

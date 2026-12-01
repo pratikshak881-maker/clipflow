@@ -6,6 +6,7 @@ import dotenv from "dotenv";
 import jobsRouter from "./routes/jobs.js";
 import uploadRouter from "./routes/upload.js";
 import { initializeJobSchema } from "./services/jobService.js";
+import { cleanupAbandonedUploads } from "./services/uploadCleanupService.js";
 import { startVideoWorker } from "./workers/videoWorker.js";
 import { pool } from "./config/database.js";
 
@@ -37,6 +38,11 @@ async function startServer(): Promise<void> {
     await pool.query("SELECT NOW()");
     await initializeJobSchema();
     console.log("Database connection and schema check successful!");
+
+    await cleanupAbandonedUploads();
+    setInterval(() => {
+      void cleanupAbandonedUploads();
+    }, 24 * 60 * 60 * 1000);
 
     await startVideoWorker();
     app.listen(PORT, () => {
