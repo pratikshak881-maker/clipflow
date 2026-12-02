@@ -12,7 +12,9 @@ import {
   generateThumbnail,
 } from "../services/videoService.js";
 
-let isProcessing = false;
+let isStopping = false;
+let workerInterval: ReturnType<typeof setInterval> | undefined;
+let activeProcessing: Promise<void> | undefined;
 
 async function recoverStuckJobs(): Promise<void> {
   const { pool } = await import("../config/database.js");
@@ -40,67 +42,75 @@ async function recoverStuckJobs(): Promise<void> {
   );
 }
 
-export async function processJobs(): Promise<void> {
-  if (isProcessing) return;
+async function processJobsLoop(): Promise<void> {
+  while (!isStopping) {
+    const job = await claimNextJob();
+    if (!job) break;
 
-  isProcessing = true;
+    try {
+      await updateJobProgress(job.id, 10, "Reading video metadata");
+      console.log(`Processing ${job.filename}, attempt ${job.attempts}`);
 
-  try {
-    while (true) {
-      const job = await claimNextJob();
-      if (!job) break;
+      const videoInfo = await getVideoInfo(job.filename);
 
-      try {
-        await updateJobProgress(job.id, 10, "Reading video metadata");
-        console.log(`Processing ${job.filename}, attempt ${job.attempts}`);
+      await updateJobProgress(job.id, 60, "Generating thumbnail");
+      const thumbnail = await generateThumbnail(job.filename);
 
-        const videoInfo = await getVideoInfo(job.filename);
+      await updateJobProgress(job.id, 90, "Saving results");
+      await updateJobResult(
+        job.id,
+        {
+          ...(videoInfo.duration !== undefined && {
+            duration: videoInfo.duration,
+          }),
+          ...(videoInfo.size !== undefined && {
+            size: videoInfo.size,
+          }),
+          ...(videoInfo.format !== undefined && {
+            format: videoInfo.format,
+          }),
+        },
+        thumbnail
+      );
 
-        await updateJobProgress(job.id, 60, "Generating thumbnail");
-        const thumbnail = await generateThumbnail(job.filename);
+      await updateJobStatus(job.id, "completed");
+      console.log(`Job ${job.id} completed successfully`);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : String(error);
 
-        await updateJobProgress(job.id, 90, "Saving results");
-        await updateJobResult(
-          job.id,
-          {
-            ...(videoInfo.duration !== undefined && {
-              duration: videoInfo.duration,
-            }),
-            ...(videoInfo.size !== undefined && {
-              size: videoInfo.size,
-            }),
-            ...(videoInfo.format !== undefined && {
-              format: videoInfo.format,
-            }),
-          },
-          thumbnail
+      await updateJobError(job.id, message);
+
+      if (job.attempts < job.maxAttempts) {
+        const delaySeconds = Math.pow(2, job.attempts) * 10;
+
+        await scheduleJobRetry(job.id, delaySeconds);
+
+        console.log(
+          `Retrying job ${job.id} in ${delaySeconds} seconds`
         );
-
-        await updateJobStatus(job.id, "completed");
-        console.log(`Job ${job.id} completed successfully`);
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : String(error);
-
-        await updateJobError(job.id, message);
-
-        if (job.attempts < job.maxAttempts) {
-          const delaySeconds = Math.pow(2, job.attempts) * 10;
-
-          await scheduleJobRetry(job.id, delaySeconds);
-
-          console.log(
-            `Retrying job ${job.id} in ${delaySeconds} seconds`
-          );
-        } else {
-          await updateJobProgress(job.id, 0, "Failed");
-          await updateJobStatus(job.id, "failed");
-          console.log(`Job ${job.id} failed permanently`);
-        }
+      } else {
+        await updateJobProgress(job.id, 0, "Failed");
+        await updateJobStatus(job.id, "failed");
+        console.log(`Job ${job.id} failed permanently`);
       }
     }
+  }
+}
+
+export async function processJobs(): Promise<void> {
+  if (isStopping) return;
+  if (activeProcessing) return activeProcessing;
+
+  const processing = processJobsLoop();
+  activeProcessing = processing;
+
+  try {
+    await processing;
   } finally {
-    isProcessing = false;
+    if (activeProcessing === processing) {
+      activeProcessing = undefined;
+    }
   }
 }
 
@@ -108,9 +118,20 @@ export async function startVideoWorker(): Promise<void> {
   await recoverStuckJobs();
   console.log("Job recovery check completed");
 
+  isStopping = false;
   void processJobs().catch(console.error);
 
-  setInterval(() => {
+  workerInterval = setInterval(() => {
     processJobs().catch(console.error);
   }, 5000);
+}
+
+export async function stopVideoWorker(): Promise<void> {
+  isStopping = true;
+  if (workerInterval) {
+    clearInterval(workerInterval);
+    workerInterval = undefined;
+  }
+
+  await activeProcessing;
 }

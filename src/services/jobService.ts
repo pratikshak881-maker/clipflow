@@ -26,18 +26,27 @@ export interface VideoJob {
   error?: string;
 }
 
-export async function initializeJobSchema(): Promise<void> {
-  await pool.query(
-    `ALTER TABLE video_jobs
-     ADD COLUMN IF NOT EXISTS progress INTEGER NOT NULL DEFAULT 0`
+export async function verifyDatabaseSchema(): Promise<void> {
+  const migrationTable = await pool.query(
+    "SELECT to_regclass('public.schema_migrations') AS table_name"
   );
 
-  await pool.query(
-    `UPDATE video_jobs
-     SET status = 'queued', error = NULL
-     WHERE status = 'processing'
-       AND error = 'column "progress" of relation "video_jobs" does not exist'`
+  if (!migrationTable.rows[0]?.table_name) {
+    throw new Error(
+      'Database schema is not migrated. Run "npm run db:migrate" before starting the server.'
+    );
+  }
+
+  const coreMigration = await pool.query(
+    "SELECT 1 FROM schema_migrations WHERE name = $1",
+    ["001_core_schema"]
   );
+
+  if (!coreMigration.rowCount) {
+    throw new Error(
+      'Required database migration is missing. Run "npm run db:migrate" before starting the server.'
+    );
+  }
 }
 
 function mapJob(row: any): VideoJob {

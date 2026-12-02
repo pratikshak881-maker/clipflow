@@ -1,21 +1,69 @@
 
 import express from "express";
+import type { Router } from "express";
 import cors from "cors";
-import dotenv from "dotenv";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
 
 import jobsRouter from "./routes/jobs.js";
 import uploadRouter from "./routes/upload.js";
-import { initializeJobSchema } from "./services/jobService.js";
+import authRouter from "./routes/auth.js";
+import workspacesRouter from "./routes/workspaces.js";
+import { verifyDatabaseSchema } from "./services/jobService.js";
 import { cleanupAbandonedUploads } from "./services/uploadCleanupService.js";
-import { startVideoWorker } from "./workers/videoWorker.js";
+import {
+  startVideoWorker,
+  stopVideoWorker,
+} from "./workers/videoWorker.js";
 import { pool } from "./config/database.js";
-
-dotenv.config();
+import { env } from "./config/env.js";
+import {
+  errorHandler,
+  notFoundHandler,
+} from "./middleware/errorHandler.js";
+import { logger } from "./utils/logger.js";
 
 const app = express();
+app.set("trust proxy", env.trustProxy);
 
-app.use(cors());
-app.use(express.json());
+// HTTP security headers
+app.use(helmet());
+
+// General API rate limit
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 300,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many requests. Please try again later.",
+  },
+});
+
+// Stricter upload rate limit
+const uploadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Upload limit reached. Please try again later.",
+  },
+});
+
+app.use(
+  cors({
+    origin: env.corsOrigins.length
+      ? env.corsOrigins
+      : env.isProduction
+        ? false
+        : true,
+    credentials: true,
+  })
+);
+app.use(express.json({ limit: "1mb" }));
 
 app.get("/health", (_req, res) => {
   res.status(200).json({
@@ -25,34 +73,146 @@ app.get("/health", (_req, res) => {
   });
 });
 
-// Video upload API
-app.use("/api/upload", uploadRouter);
+app.get("/ready", async (_req, res) => {
+  try {
+    await pool.query("SELECT 1");
+    res.status(200).json({ success: true, ready: true });
+  } catch (error) {
+    logger.error("readiness_check_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    res.status(503).json({
+      success: false,
+      ready: false,
+      message: "Database is unavailable",
+    });
+  }
+});
 
-// Job APIs
-app.use("/api/jobs", jobsRouter);
+const legacyApiRouter: Router = express.Router();
+legacyApiRouter.use("/upload", uploadRouter);
+legacyApiRouter.use("/jobs", jobsRouter);
 
-const PORT = process.env.PORT || 5000;
+const apiV1Router: Router = express.Router();
+apiV1Router.get("/health", (_req, res) => {
+  res.status(200).json({ success: true, message: "CLIPFLOW API is running" });
+});
+apiV1Router.use("/auth", authRouter);
+apiV1Router.use("/workspaces", workspacesRouter);
+
+app.use("/api", apiLimiter);
+app.use("/api/upload", uploadLimiter);
+app.use("/api", legacyApiRouter);
+app.use("/api/v1", apiV1Router);
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+const PORT = env.port;
+let httpServer: ReturnType<typeof app.listen> | undefined;
+let cleanupInterval: ReturnType<typeof setInterval> | undefined;
+let cleanupInProgress: Promise<void> | undefined;
+let shutdownPromise: Promise<void> | undefined;
+
+function runCleanup(): Promise<void> {
+  if (!cleanupInProgress) {
+    cleanupInProgress = cleanupAbandonedUploads().finally(() => {
+      cleanupInProgress = undefined;
+    });
+  }
+
+  return cleanupInProgress;
+}
+
+function shutdown(signal: NodeJS.Signals): Promise<void> {
+  if (shutdownPromise) return shutdownPromise;
+
+  shutdownPromise = (async () => {
+    logger.info("shutdown_started", { signal });
+
+    if (cleanupInterval) {
+      clearInterval(cleanupInterval);
+      cleanupInterval = undefined;
+    }
+
+    const serverClosed = httpServer
+      ? new Promise<void>((resolve, reject) => {
+          httpServer?.close((error) => {
+            if (error) reject(error);
+            else resolve();
+          });
+        })
+      : Promise.resolve();
+
+    const shutdownErrors: unknown[] = [];
+    const attemptShutdown = async (
+      description: string,
+      operation: () => Promise<unknown>
+    ): Promise<void> => {
+      try {
+        await operation();
+      } catch (error) {
+        shutdownErrors.push(error);
+        logger.error("shutdown_step_failed", {
+          description,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
+
+    await attemptShutdown("Video worker shutdown", stopVideoWorker);
+
+    if (cleanupInProgress) {
+      await attemptShutdown("Upload cleanup shutdown", () => cleanupInProgress!);
+    }
+
+    await attemptShutdown("HTTP server shutdown", () => serverClosed);
+    await attemptShutdown("Database pool shutdown", () => pool.end());
+
+    if (shutdownErrors.length > 0) {
+      process.exitCode = 1;
+    } else {
+      logger.info("shutdown_completed");
+    }
+  })();
+
+  return shutdownPromise;
+}
+
+function handleShutdownSignal(signal: NodeJS.Signals): void {
+  void shutdown(signal).catch((error) => {
+    logger.error("graceful_shutdown_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    process.exitCode = 1;
+  });
+}
+
+process.once("SIGINT", () => handleShutdownSignal("SIGINT"));
+process.once("SIGTERM", () => handleShutdownSignal("SIGTERM"));
 
 async function startServer(): Promise<void> {
   try {
     await pool.query("SELECT NOW()");
-    await initializeJobSchema();
-    console.log("Database connection and schema check successful!");
+    await verifyDatabaseSchema();
+    logger.info("database_schema_verified");
 
-    await cleanupAbandonedUploads();
-    setInterval(() => {
-      void cleanupAbandonedUploads();
+    await runCleanup();
+    cleanupInterval = setInterval(() => {
+      void runCleanup().catch((error) => {
+        logger.error("scheduled_upload_cleanup_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
     }, 24 * 60 * 60 * 1000);
 
     await startVideoWorker();
-    app.listen(PORT, () => {
-      console.log(`CLIPFLOW server running on port ${PORT}`);
+    httpServer = app.listen(PORT, () => {
+      logger.info("server_listening", { port: PORT });
     });
   } catch (error) {
-    console.error(
-      "Database initialization failed:",
-      error instanceof Error ? error.message : String(error)
-    );
+    logger.error("server_startup_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
     process.exitCode = 1;
   }
 }
