@@ -41,7 +41,7 @@ export interface TranscriptionServiceDependencies {
   saveCaption?: (input: SaveCaptionInput) => Promise<{ id: string; createdAt: Date }>;
 }
 
-function mediaPath(storageKey: string): string {
+export function mediaPath(storageKey: string): string {
   if (path.basename(storageKey) !== storageKey || !allowedStorageKey.test(storageKey)) {
     throw new HttpError(404, "MEDIA_NOT_FOUND", "Media asset not found");
   }
