@@ -184,7 +184,8 @@ export async function getAnalysisContext(
 export async function getProjectTranscriptInsights(
   userId: string,
   projectId: string,
-  assetId: string
+  assetId: string,
+  options: { maximumSeconds?: number; count?: number } = {}
 ): Promise<TranscriptInsights> {
   const scope = await getAuthorizedProjectScope(userId, projectId, "read");
   const asset = await getProjectMediaAsset(userId, projectId, assetId);
@@ -211,7 +212,7 @@ export async function getProjectTranscriptInsights(
           typeof (s as TranscriptionSegment).text === "string"
       )
     : [];
-  return analyzeTranscript(segments);
+  return analyzeTranscript(segments, options);
 }
 
 export async function analyzeProjectMedia(

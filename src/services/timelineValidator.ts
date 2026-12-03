@@ -74,6 +74,8 @@ const clipPropertyKeys = new Set([
   "fontColor",
   "backgroundColor",
   "textAlign",
+  "blur",
+  "effect",
 ]);
 
 function invalid(message: string): never {
@@ -187,6 +189,7 @@ function parseProperties(
     ["fadeIn", 0, clipDuration],
     ["fadeOut", 0, clipDuration],
     ["fontSize", 6, 300],
+    ["blur", 0, 50],
   ] as const) {
     const number = optionalNumber(input, key, min, max);
     if (number !== undefined) output[key] = number;
@@ -213,6 +216,12 @@ function parseProperties(
       }
       output[key] = input[key];
     }
+  }
+  if (input.effect !== undefined) {
+    if (!["none", "grayscale", "sepia", "vignette"].includes(String(input.effect))) {
+      invalid("properties.effect must be none, grayscale, sepia, or vignette");
+    }
+    output.effect = input.effect;
   }
   if (input.textAlign !== undefined) {
     if (!["left", "center", "right"].includes(String(input.textAlign))) {

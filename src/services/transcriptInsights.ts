@@ -26,6 +26,7 @@ export interface TranscriptInsights {
   fillerOnlySegments: FillerRange[];
   chapters: Chapter[];
   shortCandidates: ShortCandidate[];
+  retakes: Retake[];
 }
 
 const fillerWords = new Set(["um", "umm", "uh", "uhh", "er", "erm", "ah", "hmm", "mm", "mhm"]);
@@ -161,10 +162,72 @@ export function findShortCandidates(
   return chosen.sort((a, b) => a.start - b.start);
 }
 
-export function analyzeTranscript(segments: TranscriptionSegment[]): TranscriptInsights {
+export const PLATFORM_PRESETS = {
+  tiktok: { label: "TikTok", maximumSeconds: 60 },
+  reels: { label: "Instagram Reels", maximumSeconds: 90 },
+  shorts: { label: "YouTube Shorts", maximumSeconds: 60 },
+} as const;
+export type PlatformPreset = keyof typeof PLATFORM_PRESETS;
+
+export interface Retake {
+  start: number;
+  end: number;
+  text: string;
+  repeatedAt: number;
+}
+
+function similarity(left: string[], right: string[]): number {
+  const a = new Set(left);
+  const b = new Set(right);
+  if (a.size === 0 || b.size === 0) return 0;
+  let shared = 0;
+  for (const token of a) if (b.has(token)) shared += 1;
+  return shared / (a.size + b.size - shared);
+}
+
+/**
+ * Finds earlier takes that a speaker repeated shortly afterwards: a segment
+ * whose wording is mostly repeated by a later segment within the window. The
+ * earlier segment is reported as the retake to cut; the later one is kept.
+ */
+export function detectRetakes(
+  segments: TranscriptionSegment[],
+  options: { windowSeconds?: number; threshold?: number; minimumWords?: number } = {}
+): Retake[] {
+  const windowSeconds = options.windowSeconds ?? 20;
+  const threshold = options.threshold ?? 0.7;
+  const minimumWords = options.minimumWords ?? 4;
+  const clean = cleanSegments(segments);
+  const retakes: Retake[] = [];
+  for (let index = 0; index < clean.length; index += 1) {
+    const earlier = clean[index]!;
+    const earlierWords = words(earlier.text);
+    if (earlierWords.length < minimumWords) continue;
+    for (let next = index + 1; next < clean.length; next += 1) {
+      const later = clean[next]!;
+      if (later.start - earlier.end > windowSeconds) break;
+      if (similarity(earlierWords, words(later.text)) >= threshold) {
+        retakes.push({
+          start: round(earlier.start),
+          end: round(earlier.end),
+          text: earlier.text.trim(),
+          repeatedAt: round(later.start),
+        });
+        break;
+      }
+    }
+  }
+  return retakes;
+}
+
+export function analyzeTranscript(
+  segments: TranscriptionSegment[],
+  options: { maximumSeconds?: number; count?: number } = {}
+): TranscriptInsights {
   return {
     ...detectFillers(segments),
     chapters: buildChapters(segments),
-    shortCandidates: findShortCandidates(segments),
+    shortCandidates: findShortCandidates(segments, options),
+    retakes: detectRetakes(segments),
   };
 }

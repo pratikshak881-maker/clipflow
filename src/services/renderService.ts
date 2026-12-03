@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { pool } from "../config/database.js";
 import { HttpError } from "../middleware/errorHandler.js";
-import { getAuthorizedProjectScope } from "./authorizationService.js";
+import { getAuthorizedProjectScope, isUuid } from "./authorizationService.js";
 import { getProjectTimeline } from "./timelineService.js";
 import { timelineAssetIds, validateTimeline } from "./timelineValidator.js";
-import type { RenderSettings } from "./renderEngine.js";
+import type { CaptionSegment, RenderSettings } from "./renderEngine.js";
 
 export type RenderStatus =
   | "queued"
@@ -93,7 +93,7 @@ async function transaction<T>(
   }
 }
 
-function validateSettings(settings: RenderSettings): RenderSettings {
+export function validateSettings(settings: RenderSettings): RenderSettings {
   if (settings.mode !== "preview" && settings.mode !== "export") {
     throw new HttpError(400, "INVALID_RENDER_MODE", "Render mode is invalid");
   }
@@ -114,11 +114,31 @@ function validateSettings(settings: RenderSettings): RenderSettings {
   ) {
     throw new HttpError(400, "INVALID_RENDER_DIMENSIONS", "Render dimensions are invalid");
   }
+  if (settings.burnInCaptions !== undefined && typeof settings.burnInCaptions !== "boolean") {
+    throw new HttpError(400, "INVALID_RENDER_SETTINGS", "burnInCaptions must be a boolean");
+  }
+  if (settings.captionAssetId !== undefined && !isUuid(settings.captionAssetId)) {
+    throw new HttpError(400, "INVALID_RENDER_SETTINGS", "captionAssetId is invalid");
+  }
+  if (settings.enhanceAudio !== undefined && typeof settings.enhanceAudio !== "boolean") {
+    throw new HttpError(400, "INVALID_RENDER_SETTINGS", "enhanceAudio must be a boolean");
+  }
+  if (settings.burnInCaptions && format !== "mp4") {
+    throw new HttpError(400, "INVALID_RENDER_SETTINGS", "burnInCaptions requires the mp4 format");
+  }
+  if (settings.burnInCaptions && !settings.captionAssetId) {
+    throw new HttpError(400, "INVALID_RENDER_SETTINGS", "captionAssetId is required when burnInCaptions is enabled");
+  }
   return {
     mode: settings.mode,
     format,
     ...(width !== undefined && { width }),
     ...(height !== undefined && { height }),
+    ...(settings.enhanceAudio && { enhanceAudio: true }),
+    ...(settings.burnInCaptions && {
+      burnInCaptions: true,
+      captionAssetId: settings.captionAssetId,
+    }),
   };
 }
 
@@ -215,6 +235,28 @@ export async function createRenderJob(
       }
       if (assets.rows.some((asset) => asset.status !== "ready")) {
         throw new HttpError(409, "MEDIA_NOT_READY", "Timeline assets must finish processing first");
+      }
+    }
+    if (settings.burnInCaptions && settings.captionAssetId) {
+      if (!assetIds.includes(settings.captionAssetId)) {
+        throw new HttpError(
+          409,
+          "CAPTION_ASSET_NOT_IN_TIMELINE",
+          "The selected caption's media asset is not part of this timeline"
+        );
+      }
+      const caption = await client.query<{ id: string }>(
+        `SELECT id FROM captions
+         WHERE workspace_id = $1 AND project_id = $2 AND media_asset_id = $3
+         ORDER BY created_at DESC, id DESC LIMIT 1`,
+        [scope.workspaceId, projectId, settings.captionAssetId]
+      );
+      if (!caption.rows[0]) {
+        throw new HttpError(
+          409,
+          "CAPTION_NOT_AVAILABLE",
+          "Generate a transcript for this media asset before burning in captions"
+        );
       }
     }
 
@@ -459,6 +501,30 @@ export async function getRenderAssetsForWorker(
       asset.id,
       { storageKey: asset.storage_key, mimeType: asset.mime_type },
     ])
+  );
+}
+
+export async function getCaptionSegmentsForWorker(
+  workspaceId: string,
+  projectId: string,
+  mediaAssetId: string
+): Promise<CaptionSegment[] | undefined> {
+  const result = await pool.query<{ content: { segments?: unknown } }>(
+    `SELECT content FROM captions
+     WHERE workspace_id = $1 AND project_id = $2 AND media_asset_id = $3
+     ORDER BY created_at DESC, id DESC LIMIT 1`,
+    [workspaceId, projectId, mediaAssetId]
+  );
+  const content = result.rows[0]?.content;
+  const segments = Array.isArray(content?.segments) ? content.segments : undefined;
+  if (!segments) return undefined;
+  return segments.filter(
+    (segment): segment is CaptionSegment =>
+      typeof segment === "object" &&
+      segment !== null &&
+      typeof (segment as CaptionSegment).start === "number" &&
+      typeof (segment as CaptionSegment).end === "number" &&
+      typeof (segment as CaptionSegment).text === "string"
   );
 }
 

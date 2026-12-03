@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import rateLimit from "express-rate-limit";
+import { PostgresRateLimitStore } from "../middleware/postgresRateLimitStore.js";
 import multer from "multer";
 import fs from "node:fs";
 import { promises as fsPromises } from "node:fs";
@@ -19,6 +20,7 @@ import {
 } from "../services/authorizationService.js";
 import { transcribeProjectMedia } from "../services/transcriptionService.js";
 import { analyzeProjectMedia, getProjectTranscriptInsights } from "../services/mediaAnalysisService.js";
+import { PLATFORM_PRESETS, type PlatformPreset } from "../services/transcriptInsights.js";
 import { logger } from "../utils/logger.js";
 
 const router = express.Router();
@@ -63,6 +65,8 @@ router.use(authenticate);
 const transcriptionLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 5,
+  store: new PostgresRateLimitStore("transcription"),
+  passOnStoreError: true,
   standardHeaders: "draft-8",
   legacyHeaders: false,
   message: {
@@ -281,7 +285,20 @@ router.get("/projects/:projectId/media/:assetId/insights", async (req, res, next
     if (!isUuid(projectId) || !isUuid(assetId)) {
       throw new HttpError(400, "INVALID_MEDIA_ID", "Project and asset IDs must be valid UUIDs");
     }
-    const insights = await getProjectTranscriptInsights(user.id, projectId, assetId);
+    const platformQuery = typeof req.query.platform === "string" ? req.query.platform : undefined;
+    if (platformQuery !== undefined && !(platformQuery in PLATFORM_PRESETS)) {
+      throw new HttpError(400, "INVALID_PLATFORM", "platform must be tiktok, reels or shorts");
+    }
+    const countQuery = typeof req.query.count === "string" ? Number(req.query.count) : undefined;
+    if (countQuery !== undefined && (!Number.isInteger(countQuery) || countQuery < 1 || countQuery > 10)) {
+      throw new HttpError(400, "INVALID_COUNT", "count must be an integer from 1 to 10");
+    }
+    const insightOptions: { maximumSeconds?: number; count?: number } = {};
+    if (platformQuery) {
+      insightOptions.maximumSeconds = PLATFORM_PRESETS[platformQuery as PlatformPreset].maximumSeconds;
+    }
+    if (countQuery !== undefined) insightOptions.count = countQuery;
+    const insights = await getProjectTranscriptInsights(user.id, projectId, assetId, insightOptions);
     res.json({ success: true, insights });
   } catch (error) {
     next(error);

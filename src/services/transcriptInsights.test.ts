@@ -4,6 +4,7 @@ import {
   analyzeTranscript,
   buildChapters,
   detectFillers,
+  detectRetakes,
   findShortCandidates,
 } from "./transcriptInsights.js";
 
@@ -55,5 +56,27 @@ test("empty or invalid transcripts yield empty insights", () => {
     fillerOnlySegments: [],
     chapters: [],
     shortCandidates: [],
+    retakes: [],
   });
+});
+
+test("detectRetakes flags an earlier take repeated shortly after", () => {
+  const retakes = detectRetakes([
+    seg(0, 4, "Welcome to the channel everyone today"),
+    seg(6, 10, "Welcome to the channel everyone today"),
+    seg(12, 16, "Now let us talk about pricing plans"),
+  ]);
+  assert.equal(retakes.length, 1);
+  assert.equal(retakes[0]!.start, 0);
+  assert.equal(retakes[0]!.repeatedAt, 6);
+});
+
+test("detectRetakes ignores repeats outside the window", () => {
+  assert.deepEqual(
+    detectRetakes([
+      seg(0, 4, "Welcome to the channel everyone today"),
+      seg(100, 104, "Welcome to the channel everyone today"),
+    ]),
+    []
+  );
 });

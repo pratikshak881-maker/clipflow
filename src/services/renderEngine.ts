@@ -17,6 +17,17 @@ export interface RenderSettings {
   format?: "mp4" | "mp3";
   width?: number;
   height?: number;
+  burnInCaptions?: boolean;
+  captionAssetId?: string;
+  enhanceAudio?: boolean;
+}
+
+export const AUDIO_ENHANCE_FILTER = "highpass=f=80,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11";
+
+export interface CaptionSegment {
+  start: number;
+  end: number;
+  text: string;
 }
 
 export interface RenderResult {
@@ -65,6 +76,19 @@ function escapeFilterPath(value: string): string {
     .replace(/,/g, "\\,")
     .replace(/\[/g, "\\[")
     .replace(/\]/g, "\\]");
+}
+
+export function videoEffectFilter(effect: unknown): string | undefined {
+  switch (effect) {
+    case "grayscale":
+      return "hue=s=0";
+    case "sepia":
+      return "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131";
+    case "vignette":
+      return "vignette=PI/4";
+    default:
+      return undefined;
+  }
 }
 
 function atempoFilters(rate: number): string[] {
@@ -174,6 +198,11 @@ function buildVideoFilters(
     );
   }
   pushFilter("format=rgba");
+  if (typeof properties.blur === "number" && properties.blur > 0) {
+    pushFilter(`gblur=sigma=${numberText(properties.blur)}`);
+  }
+  const effectFilter = videoEffectFilter(properties.effect);
+  if (effectFilter) pushFilter(effectFilter);
   if (typeof properties.opacity === "number" && properties.opacity < 1) {
     pushFilter(`colorchannelmixer=aa=${numberText(properties.opacity)}`);
   }
@@ -301,6 +330,34 @@ async function findFontFile(): Promise<string> {
   );
 }
 
+function srtTimestamp(seconds: number): string {
+  const clamped = Math.max(0, seconds);
+  const wholeMs = Math.round(clamped * 1000);
+  const hours = Math.floor(wholeMs / 3_600_000);
+  const minutes = Math.floor((wholeMs % 3_600_000) / 60_000);
+  const secs = Math.floor((wholeMs % 60_000) / 1000);
+  const millis = wholeMs % 1000;
+  const pad = (value: number, size: number) => String(value).padStart(size, "0");
+  return `${pad(hours, 2)}:${pad(minutes, 2)}:${pad(secs, 2)},${pad(millis, 3)}`;
+}
+
+/**
+ * Builds SRT subtitle file contents from transcript segments, for the FFmpeg
+ * `subtitles` filter to burn into the exported video. Exported for unit
+ * testing; segments are sorted by start time and blank/invalid ones skipped.
+ */
+export function buildSrt(segments: CaptionSegment[]): string {
+  const usable = segments
+    .filter((segment) => segment.text.trim().length > 0 && segment.end > segment.start)
+    .sort((left, right) => left.start - right.start);
+  return usable
+    .map((segment, index) => {
+      const text = segment.text.trim().replace(/\r\n|\r/g, "\n");
+      return `${index + 1}\n${srtTimestamp(segment.start)} --> ${srtTimestamp(segment.end)}\n${text}\n`;
+    })
+    .join("\n");
+}
+
 function ffprobe(filePath: string): Promise<ProbeResult> {
   return new Promise((resolve, reject) => {
     ffmpeg.ffprobe(filePath, (error, metadata) => {
@@ -330,7 +387,8 @@ export async function renderTimeline(
   outputFilename: string,
   settings: RenderSettings,
   signal: AbortSignal,
-  onProgress: (progress: number) => void
+  onProgress: (progress: number) => void,
+  captionSegments?: CaptionSegment[]
 ): Promise<RenderResult> {
   const timeline = validateTimeline(timelineInput);
   const filename = safeOutputName(outputFilename);
@@ -422,6 +480,12 @@ export async function renderTimeline(
   const fontFile = !audioOnly && visualClips.some(({ clip }) => clip.type === "text")
     ? await findFontFile()
     : undefined;
+  let captionFile: string | undefined;
+  if (!audioOnly && settings.burnInCaptions && captionSegments?.length) {
+    captionFile = path.join(os.tmpdir(), `clipflow-captions-${randomUUID()}.srt`);
+    await fs.writeFile(captionFile, buildSrt(captionSegments), { encoding: "utf8", flag: "wx" });
+    textFiles.push(captionFile);
+  }
   const args: string[] = [
     "-hide_banner",
     "-loglevel",
@@ -516,8 +580,16 @@ export async function renderTimeline(
 
   if (audioLabels.length > 0) {
     filters.push(
-      `${audioLabels.join("")}amix=inputs=${audioLabels.length}:duration=longest:dropout_transition=0,atrim=duration=${numberText(totalDuration)}[aout]`
+      `${audioLabels.join("")}amix=inputs=${audioLabels.length}:duration=longest:dropout_transition=0,atrim=duration=${numberText(totalDuration)}${settings.enhanceAudio ? `,${AUDIO_ENHANCE_FILTER}` : ""}[aout]`
     );
+  }
+  if (!audioOnly && captionFile) {
+    const style =
+      "FontName=DejaVu Sans,Fontsize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=3,Outline=1,Shadow=0,MarginV=42";
+    filters.push(
+      `[${currentVideo}]subtitles=filename='${escapeFilterPath(captionFile)}':force_style='${style}'[captioned]`
+    );
+    currentVideo = "captioned";
   }
   if (!audioOnly) filters.push(`[${currentVideo}]format=yuv420p[vout]`);
   if (audioOnly && audioLabels.length === 0) {

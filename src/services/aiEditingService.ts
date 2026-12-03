@@ -12,6 +12,7 @@ import { validateAssistantPlan, type AssistantPlan } from "./assistantPlan.js";
 import { getProjectTimeline, performAssistantTimelineOperations } from "./timelineService.js";
 import { logger } from "../utils/logger.js";
 import { getCreatorPreferences } from "./creatorPreferenceService.js";
+import { listCreatorMemories } from "./creatorMemoryService.js";
 import { createRenderJob, getRenderJob } from "./renderService.js";
 import { getAnalysisContext } from "./mediaAnalysisService.js";
 import { analyzeTranscript } from "./transcriptInsights.js";
@@ -288,7 +289,9 @@ function projectContext(
   timeline: Awaited<ReturnType<typeof getProjectTimeline>>,
   media: Record<string, unknown>[],
   captions: Record<string, unknown>[],
-  creatorPreferences: Awaited<ReturnType<typeof getCreatorPreferences>>,
+  creatorPreferences: Awaited<ReturnType<typeof getCreatorPreferences>> & {
+    memoryNotes?: string[];
+  },
   mediaAnalysis: Record<string, unknown>[]
 ): string {
   const context = {
@@ -556,11 +559,12 @@ export async function processAssistantWorkflow(
       })
       .filter((entry) => entry !== null);
     mediaAnalysis.push(...transcriptInsights.map((entry) => ({ transcriptInsightsFor: entry })));
+    const memoryNotes = (await listCreatorMemories(workflow.user_id).catch(() => [])).slice(0, 10);
     const provider = providerFactory();
     const messages: AiMessage[] = [
       {
         role: "system",
-        content: `${assistantInstructions}\nCurrent project context JSON:\n${projectContext(project, timeline, media, captions, creatorPreferences, mediaAnalysis)}`,
+        content: `${assistantInstructions}\nCurrent project context JSON:\n${projectContext(project, timeline, media, captions, { ...creatorPreferences, memoryNotes: memoryNotes.map((note) => note.content) }, mediaAnalysis)}`,
       },
       ...priorMessages,
       { role: "user", content: workflow.prompt_text },

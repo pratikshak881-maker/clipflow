@@ -6,6 +6,7 @@ import {
   claimNextRenderJob,
   completeRenderJob,
   failOrRetryRenderJob,
+  getCaptionSegmentsForWorker,
   getRenderAssetsForWorker,
   getRenderJobForWorker,
   isRenderCancellationRequested,
@@ -54,6 +55,14 @@ async function processRenderJob(jobId: string): Promise<void> {
     const job = await getRenderJobForWorker(jobId);
     outputKey = job.outputFilename;
     const assets = await getRenderAssetsForWorker(jobId);
+    const captionSegments =
+      job.settings.burnInCaptions && job.settings.captionAssetId
+        ? await getCaptionSegmentsForWorker(
+            job.workspaceId,
+            job.projectId,
+            job.settings.captionAssetId
+          )
+        : undefined;
     rendering = renderTimeline(
       job.timeline,
       assets,
@@ -62,7 +71,8 @@ async function processRenderJob(jobId: string): Promise<void> {
       controller.signal,
       (progress) => {
         latestProgress = progress;
-      }
+      },
+      captionSegments
     ).then(
       (result) => ({ kind: "completed" as const, result }),
       (error: unknown) => ({ kind: "failed" as const, error })

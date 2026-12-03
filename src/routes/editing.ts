@@ -78,16 +78,32 @@ function renderSettings(bodyValue: unknown): {
   width?: number;
   height?: number;
   format?: "mp4" | "mp3";
+  burnInCaptions?: boolean;
+  captionAssetId?: string;
+  enhanceAudio?: boolean;
 } {
   if (bodyValue === undefined) return {};
   const body = requestObject(bodyValue);
   const unexpected = Object.keys(body).find(
-    (key) => !["width", "height", "format"].includes(key)
+    (key) => !["width", "height", "format", "burnInCaptions", "captionAssetId", "enhanceAudio"].includes(key)
   );
   if (unexpected) {
     throw new HttpError(400, "INVALID_RENDER_SETTINGS", `Unsupported setting '${unexpected}'`);
   }
-  const output: { width?: number; height?: number; format?: "mp4" | "mp3" } = {};
+  const output: {
+    width?: number;
+    height?: number;
+    format?: "mp4" | "mp3";
+    burnInCaptions?: boolean;
+    captionAssetId?: string;
+    enhanceAudio?: boolean;
+  } = {};
+  if (body.enhanceAudio !== undefined) {
+    if (typeof body.enhanceAudio !== "boolean") {
+      throw new HttpError(400, "INVALID_RENDER_SETTINGS", "enhanceAudio must be a boolean");
+    }
+    output.enhanceAudio = body.enhanceAudio;
+  }
   if (body.format !== undefined) {
     if (body.format !== "mp4" && body.format !== "mp3") {
       throw new HttpError(400, "INVALID_RENDER_FORMAT", "format must be mp4 or mp3");
@@ -105,6 +121,18 @@ function renderSettings(bodyValue: unknown): {
       throw new HttpError(400, "INVALID_RENDER_DIMENSIONS", `${key} is invalid`);
     }
     output[key] = body[key];
+  }
+  if (body.burnInCaptions !== undefined) {
+    if (typeof body.burnInCaptions !== "boolean") {
+      throw new HttpError(400, "INVALID_RENDER_SETTINGS", "burnInCaptions must be a boolean");
+    }
+    output.burnInCaptions = body.burnInCaptions;
+  }
+  if (body.captionAssetId !== undefined) {
+    if (!isUuid(body.captionAssetId)) {
+      throw new HttpError(400, "INVALID_RENDER_SETTINGS", "captionAssetId is invalid");
+    }
+    output.captionAssetId = body.captionAssetId;
   }
   return output;
 }
