@@ -246,7 +246,7 @@ body {
 .timeline-ruler,
 .track-lane {
   position: relative;
-  min-width: 560px;
+  min-width: calc(560px * var(--timeline-zoom, 1));
 }
 
 .timeline-ruler {
@@ -259,7 +259,7 @@ body {
 
 .timeline-track {
   display: grid;
-  grid-template-columns: 130px minmax(430px, 1fr);
+  grid-template-columns: 130px minmax(calc(430px * var(--timeline-zoom, 1)), 1fr);
   min-height: 58px;
   border-top: 1px solid #29334a;
 }
@@ -285,6 +285,8 @@ body {
 }
 
 .timeline-clip {
+  touch-action: none;
+  user-select: none;
   position: absolute;
   top: 8px;
   height: 42px;
@@ -466,6 +468,40 @@ body {
   background: transparent;
   color: #a4a8ff;
   font: inherit;
+}
+
+.password-field {
+  position: relative;
+}
+
+.password-field input {
+  padding-right: 46px;
+}
+
+.password-toggle {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #aab3c7;
+  cursor: pointer;
+}
+
+.password-toggle:hover,
+.password-toggle:focus-visible {
+  color: #a4a8ff;
+}
+
+.password-toggle svg {
+  width: 20px;
+  height: 20px;
 }
 
 .auth-loading {
@@ -1091,5 +1127,101 @@ footer {
 
   .history-item {
     align-items: flex-start;
+  }
+}
+
+.timeline-scroll:focus-visible,
+.timeline-clip:focus-visible,
+.editor-button:focus-visible,
+.clip-effects select:focus-visible,
+.clip-effects input:focus-visible,
+.media-insights select:focus-visible {
+  outline: 2px solid #c9a24a;
+  outline-offset: 2px;
+}
+
+.timeline-zoom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  font-size: 12px;
+}
+
+.clip-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+  background: rgba(201, 162, 74, 0.55);
+  opacity: 0;
+}
+
+.timeline-clip:hover .clip-handle,
+.timeline-clip.selected .clip-handle,
+.timeline-clip:focus-visible .clip-handle {
+  opacity: 1;
+}
+
+.clip-handle-start {
+  left: 0;
+}
+
+.clip-handle-end {
+  right: 0;
+}
+
+.clip-effects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.clip-effects label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+
+@media (max-width: 900px) {
+  .editor-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .timeline-track {
+    grid-template-columns: 90px minmax(430px, 1fr);
+  }
+
+  .timeline-ruler {
+    padding-left: 105px;
+  }
+}
+
+@media (max-width: 600px) {
+  .editor-button {
+    min-height: 44px;
+  }
+
+  .timeline-clip {
+    height: 44px;
+  }
+
+  .clip-effects label,
+  .clip-effects select,
+  .clip-effects input {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

@@ -2,8 +2,10 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { API } from "./api";
+import CinematicIntro from "./CinematicIntro";
 import CollaborationPanel from "./CollaborationPanel";
 import CreatorPreferences from "./CreatorPreferences";
+import CreatorMemory from "./CreatorMemory";
 import TimelineEditor from "./TimelineEditor";
 import "./App.css";
 
@@ -76,9 +78,17 @@ interface AssistantConversation {
 }
 
 function App() {
+  const [showIntro, setShowIntro] = useState(true);
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authMode, setAuthMode] = useState<"login" | "register" | "forgot" | "reset">(
+    () => (new URLSearchParams(window.location.search).has("reset") ? "reset" : "login")
+  );
+  const [resetToken] = useState(
+    () => new URLSearchParams(window.location.search).get("reset") ?? ""
+  );
+  const [showPassword, setShowPassword] = useState(false);
+  const [authNotice, setAuthNotice] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [workspaceId, setWorkspaceId] = useState("");
@@ -133,7 +143,6 @@ function App() {
           credentials: "include",
         });
         if (response.status === 401) {
-          if (active) setError("Your session has expired. Please sign in again.");
           return;
         }
         const data = await response.json();
@@ -490,6 +499,38 @@ function App() {
   async function handleAuthentication(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
+    setAuthNotice("");
+    if (authMode === "forgot" || authMode === "reset") {
+      try {
+        const isReset = authMode === "reset";
+        const response = await fetch(
+          `${API}/api/v1/auth/${isReset ? "reset-password" : "forgot-password"}`,
+          {
+            method: "POST",
+            credentials: "include",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(
+              isReset ? { token: resetToken, password } : { email }
+            ),
+          }
+        );
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+          throw new Error(data.error?.message || data.message || "Request failed.");
+        }
+        setPassword("");
+        if (isReset) {
+          window.history.replaceState({}, "", window.location.pathname);
+          setAuthMode("login");
+          setAuthNotice("Password updated. Sign in with your new password.");
+        } else {
+          setAuthNotice(data.message);
+        }
+      } catch (resetError) {
+        setError(resetError instanceof Error ? resetError.message : "Request failed.");
+      }
+      return;
+    }
     try {
       const response = await fetch(`${API}/api/v1/auth/${authMode}`, {
         method: "POST",
@@ -635,6 +676,10 @@ function App() {
 
   const thumbnailName = job?.thumbnail?.split(/[\\/]/).pop();
 
+  if (showIntro) {
+    return <CinematicIntro onFinish={() => setShowIntro(false)} />;
+  }
+
   if (authLoading) {
     return (
       <main className="app">
@@ -661,7 +706,12 @@ function App() {
         </section>
         <form className="auth-card" onSubmit={handleAuthentication}>
           <div className="section-heading">
-            <h2>{authMode === "login" ? "Sign in" : "Create your account"}</h2>
+            <h2>
+              {authMode === "login" && "Sign in"}
+              {authMode === "register" && "Create your account"}
+              {authMode === "forgot" && "Forgot password"}
+              {authMode === "reset" && "Choose a new password"}
+            </h2>
             <span>Secure workspace access</span>
           </div>
           {new URLSearchParams(window.location.search).has("invite") && (
@@ -669,37 +719,75 @@ function App() {
               A workspace invitation is attached. Sign in with the invited email address to accept it.
             </p>
           )}
-          <label>
-            Email
-            <input
-              type="email"
-              autoComplete="email"
-              required
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-            />
-          </label>
-          <label>
-            Password
-            <input
-              type="password"
-              autoComplete={authMode === "login" ? "current-password" : "new-password"}
-              minLength={authMode === "register" ? 12 : undefined}
-              required
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
-          </label>
+          {authNotice && <p className="collaboration-message" role="status">{authNotice}</p>}
+          {authMode !== "reset" && (
+            <label>
+              Email
+              <input
+                type="email"
+                autoComplete="email"
+                required
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+              />
+            </label>
+          )}
+          {authMode !== "forgot" && (
+            <label>
+              {authMode === "reset" ? "New password" : "Password"}
+              <div className="password-field">
+                <input
+                  type={showPassword ? "text" : "password"}
+                  autoComplete={authMode === "login" ? "current-password" : "new-password"}
+                  minLength={authMode === "register" || authMode === "reset" ? 12 : undefined}
+                  required
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-pressed={showPassword}
+                  onClick={() => setShowPassword((visible) => !visible)}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
+                    <circle cx="12" cy="12" r="3" />
+                    {showPassword && <path d="M3 3l18 18" />}
+                  </svg>
+                </button>
+              </div>
+            </label>
+          )}
           {error && <p className="error" role="alert">{error}</p>}
           <button className="upload-button" type="submit">
-            {authMode === "login" ? "Sign in" : "Create account"}
+            {authMode === "login" && "Sign in"}
+            {authMode === "register" && "Create account"}
+            {authMode === "forgot" && "Send reset link"}
+            {authMode === "reset" && "Update password"}
           </button>
+          {authMode === "login" && (
+            <p className="auth-switch">
+              <button
+                type="button"
+                onClick={() => {
+                  setError("");
+                  setAuthNotice("");
+                  setAuthMode("forgot");
+                }}
+              >
+                Forgot password?
+              </button>
+            </p>
+          )}
           <p className="auth-switch">
             {authMode === "login" ? "New to CLIPFLOW?" : "Already have an account?"}{" "}
             <button
               type="button"
               onClick={() => {
                 setError("");
+                setAuthNotice("");
                 setAuthMode(authMode === "login" ? "register" : "login");
               }}
             >
@@ -929,6 +1017,7 @@ function App() {
       />
 
       <CreatorPreferences onSessionExpired={handleSessionExpired} />
+      <CreatorMemory onSessionExpired={handleSessionExpired} />
 
       <section className="assistant-card" aria-labelledby="assistant-heading">
         <div className="section-heading">

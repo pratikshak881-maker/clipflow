@@ -17,6 +17,7 @@ interface Insights {
   fillerWordCount: number;
   chapters: (Range & { title: string })[];
   shortCandidates: (Range & { duration: number; score: number; reasons: string[]; text: string })[];
+  retakes?: (Range & { text: string; repeatedAt: number })[];
 }
 
 interface MediaInsightsPanelProps {
@@ -51,6 +52,8 @@ export default function MediaInsightsPanel({
   const [insights, setInsights] = useState<Insights | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [platform, setPlatform] = useState("shorts");
+  const [creatingAll, setCreatingAll] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -62,7 +65,10 @@ export default function MediaInsightsPanel({
           const message = (analysisResult.data.error as { message?: string } | undefined)?.message;
           throw new Error(message || "Media analysis failed.");
         }
-        const insightsResult = await getJson(`${base}/insights`, onSessionExpired);
+        const insightsResult = await getJson(
+          `${base}/insights?platform=${encodeURIComponent(platform)}`,
+          onSessionExpired
+        );
         if (!active) return;
         setAnalysis(analysisResult.data.analysis as Analysis);
         // A missing transcript is expected until subtitles are generated.
@@ -79,7 +85,19 @@ export default function MediaInsightsPanel({
     return () => {
       active = false;
     };
-  }, [projectId, assetId, onSessionExpired]);
+  }, [projectId, assetId, onSessionExpired, platform]);
+
+  async function createAll(): Promise<void> {
+    if (!insights || !onCreateShort) return;
+    setCreatingAll(true);
+    try {
+      for (const short of insights.shortCandidates) {
+        await onCreateShort({ start: short.start, duration: short.duration });
+      }
+    } finally {
+      setCreatingAll(false);
+    }
+  }
 
   return (
     <section className="media-insights" aria-label={`Insights for ${filename}`}>
@@ -119,6 +137,34 @@ export default function MediaInsightsPanel({
                 </li>
               ))}
             </ol>
+          )}
+          {insights.retakes && insights.retakes.length > 0 && (
+            <ul aria-label="Retakes">
+              {insights.retakes.map((retake) => (
+                <li key={`r${retake.start}`}>
+                  {formatTime(retake.start)}–{formatTime(retake.end)} repeated at{" "}
+                  {formatTime(retake.repeatedAt)}: {retake.text}
+                </li>
+              ))}
+            </ul>
+          )}
+          <label>
+            Platform{" "}
+            <select value={platform} onChange={(event) => setPlatform(event.target.value)}>
+              <option value="shorts">YouTube Shorts (≤60s)</option>
+              <option value="tiktok">TikTok (≤60s)</option>
+              <option value="reels">Instagram Reels (≤90s)</option>
+            </select>
+          </label>
+          {onCreateShort && insights.shortCandidates.length > 1 && (
+            <button
+              type="button"
+              className="editor-button"
+              disabled={creatingAll}
+              onClick={() => void createAll()}
+            >
+              Create all {insights.shortCandidates.length} Shorts
+            </button>
           )}
           {insights.shortCandidates.length > 0 && (
             <ol aria-label="Shorts suggestions">

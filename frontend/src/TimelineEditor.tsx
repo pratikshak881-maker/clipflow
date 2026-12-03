@@ -2,6 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { API } from "./api";
 import MediaInsightsPanel from "./MediaInsightsPanel";
+import ProjectComments from "./ProjectComments";
+import {
+  moveClip,
+  pixelsToSeconds,
+  trimClipEnd,
+  trimClipStart,
+  type ClipChanges,
+} from "./clipGeometry";
 
 interface MediaAsset {
   id: string;
@@ -151,6 +159,17 @@ export default function TimelineEditor({
   const [selectedClipId, setSelectedClipId] = useState("");
   const [clipStart, setClipStart] = useState("");
   const [clipDuration, setClipDuration] = useState("");
+  const [zoom, setZoom] = useState(1);
+  const [dragPreview, setDragPreview] = useState<{ clipId: string; changes: ClipChanges } | null>(
+    null
+  );
+  const dragRef = useRef<{
+    clip: TimelineClip;
+    mode: "move" | "trimStart" | "trimEnd";
+    startX: number;
+    laneWidth: number;
+    moved: boolean;
+  } | null>(null);
   const [textOverlay, setTextOverlay] = useState("");
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -160,6 +179,10 @@ export default function TimelineEditor({
   const [saving, setSaving] = useState(false);
   const [exportJob, setExportJob] = useState<RenderJob | null>(null);
   const [editorError, setEditorError] = useState("");
+  const [liveNotice, setLiveNotice] = useState("");
+  const [burnInCaptions, setBurnInCaptions] = useState(false);
+  const [enhanceAudio, setEnhanceAudio] = useState(false);
+  const [captionAssetId, setCaptionAssetId] = useState("");
   const timelineStateRef = useRef<TimelineState | null>(null);
 
   const projectPath = `/api/v1/projects/${encodeURIComponent(projectId)}`;
@@ -198,6 +221,36 @@ export default function TimelineEditor({
     }, 0);
     return () => window.clearTimeout(timer);
   }, [loadProjectData]);
+
+  // Pull in timeline changes made by collaborators without disturbing local state.
+  useEffect(() => {
+    let active = true;
+    let checking = false;
+    const timer = window.setInterval(() => {
+      const current = timelineStateRef.current;
+      if (checking || !current || document.visibilityState === "hidden") return;
+      if (dragRef.current) return;
+      checking = true;
+      void request<{ revision: number }>(`${projectPath}/live`, onSessionExpired)
+        .then(async (live) => {
+          const latest = timelineStateRef.current;
+          if (!active || !latest || live.revision <= latest.revision) return;
+          const state = await request<TimelineState>(`${projectPath}/timeline`, onSessionExpired);
+          if (!active || state.revision <= (timelineStateRef.current?.revision ?? 0)) return;
+          timelineStateRef.current = state;
+          setTimelineState(state);
+          setLiveNotice("Timeline updated by a collaborator.");
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          checking = false;
+        });
+    }, 6000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [projectPath, onSessionExpired]);
 
   const selectedClip = useMemo(
     () =>
@@ -466,6 +519,19 @@ export default function TimelineEditor({
     }
   }
 
+  async function setClipProperty(key: string, value: string | number): Promise<void> {
+    if (!selectedClip) return;
+    try {
+      await applyOperation({
+        type: "updateClip",
+        clipId: selectedClip.id,
+        changes: { properties: { ...selectedClip.properties, [key]: value } },
+      });
+    } catch {
+      // The operation error is already shown by applyOperation.
+    }
+  }
+
   async function saveClipTiming(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (!selectedClip) return;
@@ -565,6 +631,10 @@ export default function TimelineEditor({
 
   async function submitExport(): Promise<void> {
     setEditorError("");
+    if (burnInCaptions && !captionAssetId) {
+      setEditorError("Choose a clip with a ready transcript to burn in captions.");
+      return;
+    }
     try {
       const result = await request<{ export: RenderJob }>(
         `${projectPath}/exports`,
@@ -575,7 +645,10 @@ export default function TimelineEditor({
             "content-type": "application/json",
             "Idempotency-Key": crypto.randomUUID(),
           },
-          body: JSON.stringify({}),
+          body: JSON.stringify({
+            ...(burnInCaptions ? { burnInCaptions: true, captionAssetId } : {}),
+            ...(enhanceAudio ? { enhanceAudio: true } : {}),
+          }),
         }
       );
       setExportJob(result.export);
@@ -604,10 +677,29 @@ export default function TimelineEditor({
       link.href = objectUrl;
       link.download = `clipflow-export-${exportJob.id}.mp4`;
       link.click();
-      URL.revokeObjectURL(objectUrl);
+      // Defer revocation: revoking immediately after click() can interrupt the
+      // download in some browsers before they finish reading the blob URL.
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
     } catch (downloadError) {
       setEditorError(
         downloadError instanceof Error ? downloadError.message : "Unable to download export."
+      );
+    }
+  }
+
+  async function retryExport(): Promise<void> {
+    if (!exportJob) return;
+    setEditorError("");
+    try {
+      const result = await request<{ export: RenderJob }>(
+        `${projectPath}/exports/${encodeURIComponent(exportJob.id)}/retry`,
+        onSessionExpired,
+        { method: "POST" }
+      );
+      setExportJob(result.export);
+    } catch (retryError) {
+      setEditorError(
+        retryError instanceof Error ? retryError.message : "Unable to retry the export."
       );
     }
   }
@@ -618,6 +710,72 @@ export default function TimelineEditor({
     ...allClips.map((clip) => clip.start + clip.duration)
   );
   const selectedAsset = assets.find((asset) => asset.id === selectedClip?.assetId);
+
+  function beginDrag(
+    event: React.PointerEvent<HTMLElement>,
+    clip: TimelineClip,
+    mode: "move" | "trimStart" | "trimEnd"
+  ): void {
+    if (!canEdit || saving || event.button !== 0) return;
+    if (mode !== "move") event.stopPropagation();
+    const lane = event.currentTarget.closest(".track-lane");
+    if (!lane) return;
+    dragRef.current = {
+      clip,
+      mode,
+      startX: event.clientX,
+      laneWidth: lane.getBoundingClientRect().width,
+      moved: false,
+    };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  }
+
+  function updateDrag(event: React.PointerEvent<HTMLElement>): void {
+    const drag = dragRef.current;
+    if (!drag) return;
+    if (Math.abs(event.clientX - drag.startX) < 4 && !drag.moved) return;
+    drag.moved = true;
+    setDragPreview({ clipId: drag.clip.id, changes: dragChangesFor(drag, event.clientX) });
+  }
+
+  async function endDrag(event: React.PointerEvent<HTMLElement>): Promise<void> {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    setDragPreview(null);
+    if (!drag?.moved) return;
+    const changes = dragChangesFor(drag, event.clientX);
+    try {
+      await applyOperation({ type: "updateClip", clipId: drag.clip.id, changes });
+      setClipStart(String(changes.start));
+      setClipDuration(String(changes.duration));
+    } catch {
+      // The operation error is already shown by applyOperation.
+    }
+  }
+
+  function dragChangesFor(drag: NonNullable<typeof dragRef.current>, clientX: number): ClipChanges {
+    const delta = pixelsToSeconds(clientX - drag.startX, drag.laneWidth, timelineDuration);
+    if (drag.mode === "move") return moveClip(drag.clip, delta);
+    return drag.mode === "trimStart"
+      ? trimClipStart(drag.clip, delta)
+      : trimClipEnd(drag.clip, delta);
+  }
+
+  function handleClipKey(event: React.KeyboardEvent<HTMLElement>, clip: TimelineClip): void {
+    if (!canEdit || saving) return;
+    if (event.key === "Delete" || event.key === "Backspace") {
+      event.preventDefault();
+      void applyOperation({ type: "removeClip", clipId: clip.id })
+        .then(() => setSelectedClipId(""))
+        .catch(() => undefined);
+      return;
+    }
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const step = (event.shiftKey ? 1 : 0.1) * (event.key === "ArrowLeft" ? -1 : 1);
+    const changes = event.altKey ? trimClipEnd(clip, step) : moveClip(clip, step);
+    void applyOperation({ type: "updateClip", clipId: clip.id, changes }).catch(() => undefined);
+  }
   const previewUrl = selectedAsset
     ? `${API}${projectPath}/media/${encodeURIComponent(selectedAsset.id)}/stream`
     : "";
@@ -662,6 +820,14 @@ export default function TimelineEditor({
       </div>
 
       {editorError && <p className="error" role="alert">{editorError}</p>}
+      {liveNotice && (
+        <p className="collaboration-message" role="status">
+          {liveNotice}{" "}
+          <button type="button" className="editor-button" onClick={() => setLiveNotice("")}>
+            Dismiss
+          </button>
+        </p>
+      )}
       {loading ? (
         <p className="editor-muted">Loading timeline and project media...</p>
       ) : (
@@ -819,41 +985,92 @@ export default function TimelineEditor({
                 )}
               </div>
 
-              <div className="timeline-scroll" aria-label="Timeline tracks">
-                <div className="timeline-ruler">
+              <label className="timeline-zoom">
+                Zoom ({zoom}×)
+                <input
+                  type="range"
+                  min="1"
+                  max="8"
+                  step="1"
+                  value={zoom}
+                  onChange={(event) => setZoom(Number(event.target.value))}
+                />
+              </label>
+              <div
+                className="timeline-scroll"
+                style={{ "--timeline-zoom": zoom } as React.CSSProperties}
+                role="region"
+                aria-label="Timeline tracks"
+                tabIndex={0}
+              >
+                <div className="timeline-ruler" aria-hidden="true">
                   <span>0:00</span>
                   <span>{displayTime(timelineDuration / 2)}</span>
                   <span>{displayTime(timelineDuration)}</span>
                 </div>
                 {timelineState?.timeline.tracks.map((track) => (
-                  <div className="timeline-track" key={track.id}>
+                  <div
+                    className="timeline-track"
+                    key={track.id}
+                    role="group"
+                    aria-label={`${track.name} ${track.type} track`}
+                  >
                     <div className="track-label">
                       <strong>{track.name}</strong>
                       <span>{track.type}</span>
                     </div>
                     <div className="track-lane">
-                      {track.clips.map((clip) => (
+                      {track.clips.map((clip) => {
+                        const preview =
+                          dragPreview?.clipId === clip.id ? dragPreview.changes : undefined;
+                        const shownStart = preview?.start ?? clip.start;
+                        const shownDuration = preview?.duration ?? clip.duration;
+                        return (
                         <button
                           type="button"
                           key={clip.id}
                           className={`timeline-clip ${clip.type} ${selectedClipId === clip.id ? "selected" : ""}`}
+                          aria-pressed={selectedClipId === clip.id}
                           style={{
-                            left: `${(clip.start / timelineDuration) * 100}%`,
-                            width: `${Math.max((clip.duration / timelineDuration) * 100, 2)}%`,
+                            left: `${(shownStart / timelineDuration) * 100}%`,
+                            width: `${Math.max((shownDuration / timelineDuration) * 100, 2)}%`,
+                          }}
+                          onPointerDown={(event) => beginDrag(event, clip, "move")}
+                          onPointerMove={(event) => updateDrag(event)}
+                          onPointerUp={(event) => void endDrag(event)}
+                          onPointerCancel={() => {
+                            dragRef.current = null;
+                            setDragPreview(null);
                           }}
                           onClick={() => {
                             setSelectedClipId(clip.id);
                             setClipStart(String(clip.start));
                             setClipDuration(String(clip.duration));
                           }}
-                          title={`${clip.type}: ${displayTime(clip.start)} - ${displayTime(clip.start + clip.duration)}`}
+                          onKeyDown={(event) => handleClipKey(event, clip)}
+                          title={`${clip.type}: ${displayTime(clip.start)} - ${displayTime(clip.start + clip.duration)}. Arrows move, Alt+Arrows trim the end, Delete removes.`}
                         >
+                          {canEdit && (
+                            <span
+                              className="clip-handle clip-handle-start"
+                              aria-hidden="true"
+                              onPointerDown={(event) => beginDrag(event, clip, "trimStart")}
+                            />
+                          )}
                           {clip.type === "text"
                             ? clip.text
                             : assets.find((asset) => asset.id === clip.assetId)
                                 ?.original_filename ?? clip.type}
+                          {canEdit && (
+                            <span
+                              className="clip-handle clip-handle-end"
+                              aria-hidden="true"
+                              onPointerDown={(event) => beginDrag(event, clip, "trimEnd")}
+                            />
+                          )}
                         </button>
-                      ))}
+                        );
+                      })}
                       {track.clips.length === 0 && (
                         <span className="empty-track">Drop media here using Add</span>
                       )}
@@ -930,10 +1147,77 @@ export default function TimelineEditor({
                       </button>
                     )}
                   </form>
+                  {canEdit && (selectedClip.type === "audio" || selectedClip.type === "video") && (
+                    <div className="clip-effects" role="group" aria-label="Clip audio">
+                      <label>
+                        Volume ({Math.round(Number(selectedClip.properties.volume ?? 1) * 100)}%)
+                        <input
+                          type="range"
+                          min="0"
+                          max="4"
+                          step="0.05"
+                          value={Number(selectedClip.properties.volume ?? 1)}
+                          disabled={saving}
+                          onChange={(event) =>
+                            void setClipProperty("volume", Number(event.target.value))
+                          }
+                        />
+                      </label>
+                    </div>
+                  )}
+                  {canEdit && selectedClip.type !== "audio" && selectedClip.type !== "text" && (
+                    <div className="clip-effects" role="group" aria-label="Clip effects">
+                      <label>
+                        Effect
+                        <select
+                          value={String(selectedClip.properties.effect ?? "none")}
+                          disabled={saving}
+                          onChange={(event) =>
+                            void setClipProperty("effect", event.target.value)
+                          }
+                        >
+                          <option value="none">None</option>
+                          <option value="grayscale">Black &amp; white</option>
+                          <option value="sepia">Sepia</option>
+                          <option value="vignette">Vignette</option>
+                        </select>
+                      </label>
+                      <label>
+                        Blur ({Number(selectedClip.properties.blur ?? 0)})
+                        <input
+                          type="range"
+                          min="0"
+                          max="20"
+                          step="1"
+                          value={Number(selectedClip.properties.blur ?? 0)}
+                          disabled={saving}
+                          onChange={(event) =>
+                            void setClipProperty("blur", Number(event.target.value))
+                          }
+                        />
+                      </label>
+                      <label>
+                        Opacity ({Number(selectedClip.properties.opacity ?? 1)})
+                        <input
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.05"
+                          value={Number(selectedClip.properties.opacity ?? 1)}
+                          disabled={saving}
+                          onChange={(event) =>
+                            void setClipProperty("opacity", Number(event.target.value))
+                          }
+                        />
+                      </label>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </div>
+
+          <ProjectComments projectId={projectId} onSessionExpired={onSessionExpired} />
 
           <div className="editor-bottom">
             <div className="export-panel">
@@ -964,7 +1248,52 @@ export default function TimelineEditor({
                       Download MP4
                     </button>
                   )}
+                  {exportJob.status === "failed" && canEdit && (
+                    <button
+                      type="button"
+                      className="editor-button editor-button-primary"
+                      onClick={() => void retryExport()}
+                    >
+                      Retry export
+                    </button>
+                  )}
                 </>
+              )}
+              <label className="caption-toggle">
+                <input
+                  type="checkbox"
+                  checked={enhanceAudio}
+                  onChange={(event) => setEnhanceAudio(event.target.checked)}
+                />
+                Enhance audio (denoise + loudness)
+              </label>
+              {Object.keys(transcriptions).length > 0 && (
+                <div className="caption-export-controls">
+                  <label className="caption-toggle">
+                    <input
+                      type="checkbox"
+                      checked={burnInCaptions}
+                      onChange={(event) => setBurnInCaptions(event.target.checked)}
+                    />
+                    Burn in captions
+                  </label>
+                  {burnInCaptions && (
+                    <select
+                      aria-label="Caption source clip"
+                      value={captionAssetId}
+                      onChange={(event) => setCaptionAssetId(event.target.value)}
+                    >
+                      <option value="">Select a transcribed clip…</option>
+                      {assets
+                        .filter((asset) => transcriptions[asset.id])
+                        .map((asset) => (
+                          <option key={asset.id} value={asset.id}>
+                            {asset.original_filename}
+                          </option>
+                        ))}
+                    </select>
+                  )}
+                </div>
               )}
               <button
                 type="button"

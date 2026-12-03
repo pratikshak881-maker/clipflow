@@ -1,0 +1,193 @@
+.cinematic-intro {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: #03040a;
+  overflow: hidden;
+  animation: cinematic-intro-fade-in 1.2s ease-out;
+}
+
+.cinematic-intro__canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.cinematic-intro__canvas canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.cinematic-intro::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at center, transparent 50%, rgba(0, 0, 0, 0.7) 100%),
+    linear-gradient(to top, rgba(3, 4, 10, 0.92) 0%, rgba(3, 4, 10, 0) 36%),
+    linear-gradient(to bottom, rgba(3, 4, 10, 0.7) 0%, rgba(3, 4, 10, 0) 20%);
+}
+
+.cinematic-intro__overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4vh 2rem;
+  text-align: center;
+  pointer-events: none;
+}
+
+.cinematic-intro__corner {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  border: 0 solid rgba(160, 190, 255, 0.55);
+}
+
+.cinematic-intro__corner--tl { top: 18px; left: 18px; border-top-width: 1px; border-left-width: 1px; }
+.cinematic-intro__corner--tr { top: 18px; right: 18px; border-top-width: 1px; border-right-width: 1px; }
+.cinematic-intro__corner--bl { bottom: 18px; left: 18px; border-bottom-width: 1px; border-left-width: 1px; }
+.cinematic-intro__corner--br { bottom: 18px; right: 18px; border-bottom-width: 1px; border-right-width: 1px; }
+
+.cinematic-intro__header,
+.cinematic-intro__footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.cinematic-intro__brand {
+  font: 300 clamp(1.6rem, 4.5vw, 2.8rem) / 1 "Segoe UI", Helvetica, Arial, sans-serif;
+  letter-spacing: 0.55em;
+  padding-left: 0.55em;
+  color: #f4f1ea;
+}
+
+.cinematic-intro__rule {
+  width: 64px;
+  height: 1px;
+  margin: 1rem 0 0.8rem;
+  background: linear-gradient(90deg, transparent, #d9b46c, transparent);
+}
+
+.cinematic-intro__tagline {
+  margin: 0;
+  font-size: 0.72rem;
+  letter-spacing: 0.35em;
+  text-transform: uppercase;
+  color: rgba(244, 241, 234, 0.6);
+}
+
+.cinematic-intro__hud {
+  position: absolute;
+  top: 30px;
+  left: 44px;
+  right: 44px;
+  display: flex;
+  justify-content: space-between;
+  font: 400 0.7rem / 1 "Courier New", monospace;
+  letter-spacing: 0.2em;
+  color: rgba(190, 210, 255, 0.75);
+}
+
+.cinematic-intro__hud > span:nth-child(2) {
+  position: fixed;
+  left: 44px;
+  bottom: 34px;
+}
+
+.cinematic-intro__rec {
+  color: #e5594f;
+}
+
+.cinematic-intro__rec::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: #e5594f;
+  animation: cinematic-intro-blink 1.4s ease-in-out infinite;
+}
+
+.cinematic-intro__scene {
+  min-height: 5rem;
+  animation: cinematic-intro-rise 1.2s ease both;
+}
+
+.cinematic-intro__scene h2 {
+  margin: 0 0 0.6rem;
+  font: 400 clamp(1.4rem, 3.4vw, 2.3rem) / 1.2 Georgia, "Times New Roman", serif;
+  letter-spacing: 0.02em;
+  color: #f4f1ea;
+}
+
+.cinematic-intro__scene p {
+  margin: 0;
+  font-size: clamp(0.8rem, 1.5vw, 0.95rem);
+  letter-spacing: 0.12em;
+  color: rgba(244, 241, 234, 0.65);
+}
+
+.cinematic-intro__progress {
+  width: min(320px, 60vw);
+  height: 1px;
+  margin-top: 1.4rem;
+  background: rgba(244, 241, 234, 0.16);
+  overflow: hidden;
+}
+
+.cinematic-intro__progress-fill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left;
+  background: #d9b46c;
+  animation: cinematic-intro-progress linear forwards;
+}
+
+.cinematic-intro__skip {
+  pointer-events: auto;
+  margin-top: 1.2rem;
+  padding: 0.45rem 1.4rem;
+  border: 1px solid rgba(244, 241, 234, 0.28);
+  border-radius: 2px;
+  background: transparent;
+  color: rgba(244, 241, 234, 0.7);
+  font-size: 0.7rem;
+  letter-spacing: 0.25em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color 0.2s ease, border-color 0.2s ease;
+}
+
+.cinematic-intro__skip:hover,
+.cinematic-intro__skip:focus-visible {
+  color: #f4f1ea;
+  border-color: #d9b46c;
+}
+
+@keyframes cinematic-intro-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes cinematic-intro-rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes cinematic-intro-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@keyframes cinematic-intro-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
