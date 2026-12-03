@@ -26,6 +26,17 @@ export const notFoundHandler: RequestHandler = (req, res) => {
   });
 };
 
+function bodyParserError(error: unknown): HttpError | undefined {
+  const type = (error as { type?: unknown } | null)?.type;
+  if (type === "entity.too.large") {
+    return new HttpError(413, "PAYLOAD_TOO_LARGE", "Request body is too large");
+  }
+  if (type === "entity.parse.failed") {
+    return new HttpError(400, "INVALID_JSON", "Request body is not valid JSON");
+  }
+  return undefined;
+}
+
 export const errorHandler: ErrorRequestHandler = (
   error: unknown,
   req,
@@ -37,12 +48,11 @@ export const errorHandler: ErrorRequestHandler = (
     return;
   }
 
-  const statusCode = error instanceof HttpError ? error.statusCode : 500;
-  const code = error instanceof HttpError ? error.code : "INTERNAL_ERROR";
-  const message =
-    error instanceof HttpError
-      ? error.message
-      : "An unexpected error occurred";
+  const parserError = bodyParserError(error);
+  const resolved = error instanceof HttpError ? error : parserError;
+  const statusCode = resolved ? resolved.statusCode : 500;
+  const code = resolved ? resolved.code : "INTERNAL_ERROR";
+  const message = resolved ? resolved.message : "An unexpected error occurred";
 
   logger.error("http_request_failed", {
     method: req.method,

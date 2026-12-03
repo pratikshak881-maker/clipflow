@@ -4,6 +4,7 @@ import type { Router } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
+import { PostgresRateLimitStore } from "./middleware/postgresRateLimitStore.js";
 
 import jobsRouter from "./routes/jobs.js";
 import uploadRouter from "./routes/upload.js";
@@ -47,6 +48,8 @@ app.use(helmet());
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 300,
+  store: new PostgresRateLimitStore("api"),
+  passOnStoreError: true,
   standardHeaders: "draft-8",
   legacyHeaders: false,
   message: {
@@ -59,6 +62,8 @@ const apiLimiter = rateLimit({
 const uploadLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
+  store: new PostgresRateLimitStore("upload"),
+  passOnStoreError: true,
   standardHeaders: "draft-8",
   legacyHeaders: false,
   message: {

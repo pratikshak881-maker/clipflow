@@ -1,6 +1,7 @@
 import express from "express";
 import type { Request, Response, Router } from "express";
 import rateLimit from "express-rate-limit";
+import { PostgresRateLimitStore } from "../middleware/postgresRateLimitStore.js";
 import { env } from "../config/env.js";
 import {
   assertTrustedOrigin,
@@ -11,9 +12,12 @@ import { HttpError } from "../middleware/errorHandler.js";
 import {
   loginUser,
   registerUser,
+  requestPasswordReset,
+  resetPassword,
   revokeSession,
   rotateSession,
 } from "../services/authService.js";
+import { logger } from "../utils/logger.js";
 
 const router: Router = express.Router();
 const sessionCookieName = "clipflow_session";
@@ -23,6 +27,8 @@ const sessionMaxAge = 7 * 24 * 60 * 60 * 1000;
 const authenticationLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 20,
+  store: new PostgresRateLimitStore("auth"),
+  passOnStoreError: true,
   standardHeaders: "draft-8",
   legacyHeaders: false,
   message: {
@@ -115,6 +121,40 @@ router.post(
     }
   }
 );
+
+router.post("/forgot-password", authenticationLimiter, async (req, res, next) => {
+  try {
+    validateOrigin(req);
+    const body = requestObject(req.body);
+    const email = requiredString(body, "email");
+    try {
+      await requestPasswordReset(email);
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      logger.error("password_reset_email_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    res.json({
+      success: true,
+      message: "If an account exists for that email, a reset link has been sent.",
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/reset-password", authenticationLimiter, async (req, res, next) => {
+  try {
+    validateOrigin(req);
+    const body = requestObject(req.body);
+    await resetPassword(requiredString(body, "token"), requiredString(body, "password"));
+    clearSessionCookie(res);
+    res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.post("/refresh", authenticationLimiter, async (req, res, next) => {
   try {

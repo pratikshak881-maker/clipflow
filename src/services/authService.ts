@@ -9,6 +9,7 @@ import {
   hashPassword,
   verifyPassword,
 } from "./passwordService.js";
+import { sendPasswordResetEmail } from "./emailService.js";
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DUMMY_PASSWORD_HASH = hashPassword("invalid-password-for-timing-check");
@@ -276,6 +277,86 @@ export async function rotateSession(token: string): Promise<AuthSession> {
       token: nextToken,
       expiresAt,
     };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+const RESET_TTL_MINUTES = 30;
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  const normalizedEmail = email.trim().toLowerCase();
+  if (
+    normalizedEmail.length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)
+  ) {
+    throw new HttpError(400, "INVALID_EMAIL", "Enter a valid email address");
+  }
+
+  const result = await pool.query<{ id: string }>(
+    "SELECT id FROM users WHERE lower(email) = $1 AND status = 'active'",
+    [normalizedEmail]
+  );
+  const user = result.rows[0];
+  if (!user) return;
+
+  const token = randomBytes(32).toString("base64url");
+  await pool.query(
+    `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
+     VALUES ($1, $2, NOW() + make_interval(mins => $3))`,
+    [user.id, hashSessionToken(token), RESET_TTL_MINUTES]
+  );
+  await sendPasswordResetEmail(normalizedEmail, token, RESET_TTL_MINUTES);
+}
+
+export async function resetPassword(
+  token: string,
+  newPassword: string
+): Promise<void> {
+  if (token.length === 0 || token.length > 200) {
+    throw new HttpError(400, "INVALID_RESET_TOKEN", "Reset link is invalid or expired");
+  }
+  if (newPassword.length < 12 || newPassword.length > 128) {
+    throw new HttpError(
+      400,
+      "INVALID_PASSWORD",
+      "Password must be between 12 and 128 characters"
+    );
+  }
+
+  const passwordHash = await hashPassword(newPassword);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const claimed = await client.query<{ user_id: string }>(
+      `UPDATE password_reset_tokens
+       SET used_at = NOW()
+       WHERE token_hash = $1 AND used_at IS NULL AND expires_at > NOW()
+       RETURNING user_id`,
+      [hashSessionToken(token)]
+    );
+    const userId = claimed.rows[0]?.user_id;
+    if (!userId) {
+      throw new HttpError(400, "INVALID_RESET_TOKEN", "Reset link is invalid or expired");
+    }
+    await client.query(
+      "UPDATE users SET password_hash = $2, updated_at = NOW() WHERE id = $1",
+      [userId, passwordHash]
+    );
+    await client.query(
+      `UPDATE auth_sessions SET revoked_at = COALESCE(revoked_at, NOW())
+       WHERE user_id = $1`,
+      [userId]
+    );
+    await client.query(
+      `UPDATE password_reset_tokens SET used_at = COALESCE(used_at, NOW())
+       WHERE user_id = $1`,
+      [userId]
+    );
+    await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

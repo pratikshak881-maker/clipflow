@@ -6,6 +6,14 @@ import {
 
 dotenv.config();
 
+// "true" trusts exactly one proxy hop (the bundled nginx); a number sets the hop count.
+function parseTrustProxy(value: string | undefined): boolean | number {
+  const trimmed = value?.trim().toLowerCase();
+  if (trimmed === "true") return 1;
+  const hops = Number(trimmed);
+  return trimmed && Number.isInteger(hops) && hops > 0 ? hops : false;
+}
+
 const databaseUrl = process.env.DATABASE_URL?.trim();
 if (!databaseUrl) {
   throw new Error("DATABASE_URL must be set");
@@ -96,7 +104,7 @@ export const env = Object.freeze({
   isProduction: nodeEnv === "production",
   port,
   corsOrigins,
-  trustProxy: process.env.TRUST_PROXY === "true",
+  trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   ai: aiConfiguration,
   transcription: transcriptionConfiguration,
 });

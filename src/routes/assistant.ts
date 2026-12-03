@@ -1,5 +1,6 @@
 import express from "express";
 import rateLimit from "express-rate-limit";
+import { PostgresRateLimitStore } from "../middleware/postgresRateLimitStore.js";
 import { authenticate } from "../middleware/authenticate.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { isUuid } from "../services/authorizationService.js";
@@ -13,6 +14,8 @@ const router = express.Router();
 const assistantPromptLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 20,
+  store: new PostgresRateLimitStore("assistant"),
+  passOnStoreError: true,
   standardHeaders: "draft-8",
   legacyHeaders: false,
   message: {
