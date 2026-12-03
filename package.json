@@ -4,9 +4,13 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "tsx --test src/services/passwordService.test.ts",
+    "build": "tsc --outDir dist --rootDir src --declaration false --declarationMap false --sourceMap false",
+    "start": "node dist/server.js",
+    "test": "node --import tsx --import ./src/config/testEnvironment.ts --test src/config/aiConfig.test.ts src/services/passwordService.test.ts src/services/timelineOperations.test.ts src/services/assistantPlan.test.ts src/services/transcriptionService.test.ts src/ai/openAiCompatibleProvider.test.ts src/ai/groqTranscriptionProvider.test.ts src/ai/mockAiProvider.test.ts",
+    "test:security": "tsx --test src/tests/security.integration.test.ts",
     "dev": "tsx watch src/server.ts",
     "db:migrate": "tsx src/db/migrate.ts up",
+    "db:migrate:prod": "node dist/db/migrate.js up",
     "db:rollback": "tsx src/db/migrate.ts down"
   },
   "keywords": [],

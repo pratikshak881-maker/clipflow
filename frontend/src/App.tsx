@@ -1,8 +1,11 @@
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import type { FormEvent } from "react";
+import { API } from "./api";
+import CollaborationPanel from "./CollaborationPanel";
+import CreatorPreferences from "./CreatorPreferences";
+import TimelineEditor from "./TimelineEditor";
 import "./App.css";
-
-const API = "http://localhost:5000";
 
 interface Job {
   id: string;
@@ -19,12 +22,86 @@ interface Job {
   };
 }
 
+interface User {
+  id: string;
+  email: string;
+  displayName: string | null;
+}
+
+interface Workspace {
+  id: string;
+  name: string;
+  role: "owner" | "admin" | "editor" | "viewer";
+}
+
+interface Project {
+  id: string;
+  title: string;
+  role?: Workspace["role"];
+}
+
+interface AssistantWorkflow {
+  id: string;
+  status: string;
+  progress: number;
+  render?: {
+    id: string;
+    status: string;
+    progress: number;
+    currentStage: string;
+    error: string | null;
+    downloadUrl: string | null;
+  } | null;
+  plan: {
+    kind: "answer" | "clarification" | "edit";
+    message: string;
+    operations: Record<string, unknown>[];
+    render?: {
+      id: string;
+      status: string;
+      downloadUrl: string;
+    };
+  } | null;
+  error: string | null;
+}
+
+interface AssistantConversation {
+  id: string;
+  prompt: string;
+  status: string;
+  workflowId: string | null;
+  response: string | null;
+  error: string | null;
+  createdAt: string;
+}
+
 function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [projectId, setProjectId] = useState("");
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectRole, setProjectRole] = useState<Workspace["role"] | "">("");
+  const [newProjectTitle, setNewProjectTitle] = useState("");
+  const [projectError, setProjectError] = useState("");
+  const [workspaceRole, setWorkspaceRole] = useState<Workspace["role"] | "">("");
+  const [scopeLoading, setScopeLoading] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loadingJobs, setLoadingJobs] = useState(false);
   const [previewUrl, setPreviewUrl] = useState("");
+  const [assistantPrompt, setAssistantPrompt] = useState("");
+  const [assistantWorkflow, setAssistantWorkflow] = useState<AssistantWorkflow | null>(null);
+  const [assistantConversation, setAssistantConversation] = useState<AssistantConversation[]>([]);
+  const [assistantSubmitting, setAssistantSubmitting] = useState(false);
+  const [assistantError, setAssistantError] = useState("");
+  const assistantWorkflowId = assistantWorkflow?.id;
+  const assistantWorkflowStatus = assistantWorkflow?.status;
 
   useEffect(() => {
     return () => {
@@ -37,48 +114,448 @@ function App() {
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [error, setError] = useState("");
+  const handleSessionExpired = useCallback(() => {
+    setError("Your session has expired. Please sign in again.");
+    setUser(null);
+  }, []);
+  const handleInvitationAccepted = useCallback((joinedWorkspaceId: string) => {
+    setWorkspaceId(joinedWorkspaceId);
+    setProjects([]);
+    setProjectId("");
+    setProjectRole("");
+  }, []);
 
   useEffect(() => {
+    let active = true;
+    async function restoreSession() {
+      try {
+        const response = await fetch(`${API}/api/v1/auth/me`, {
+          credentials: "include",
+        });
+        if (response.status === 401) {
+          if (active) setError("Your session has expired. Please sign in again.");
+          return;
+        }
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+          throw new Error(data.error?.message || "Unable to restore session.");
+        }
+        if (active) setUser(data.user);
+      } catch {
+        if (active) setError("Unable to connect to the backend.");
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    }
+
+    void restoreSession();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user) {
+      return;
+    }
+
+    let active = true;
+    async function loadProjectScope() {
+      setScopeLoading(true);
+      try {
+        const workspaceResponse = await fetch(`${API}/api/v1/workspaces`, {
+          credentials: "include",
+        });
+        const workspaceData = await workspaceResponse.json();
+        if (workspaceResponse.status === 401) {
+          setError("Your session has expired. Please sign in again.");
+          setUser(null);
+          return;
+        }
+        if (!workspaceResponse.ok || !workspaceData.success) {
+          throw new Error(
+            workspaceData.error?.message || "Unable to load workspaces."
+          );
+        }
+        const availableWorkspaces = workspaceData.workspaces as Workspace[];
+        if (active) setWorkspaces(availableWorkspaces);
+        const workspace =
+          availableWorkspaces.find((item) => item.id === workspaceId) ??
+          availableWorkspaces[0];
+        if (!workspace) throw new Error("No workspace is available for this account.");
+        if (workspace.id !== workspaceId) {
+          if (active) setWorkspaceId(workspace.id);
+          return;
+        }
+
+        const projectsUrl = `${API}/api/v1/workspaces/${encodeURIComponent(workspace.id)}/projects`;
+        const projectsResponse = await fetch(projectsUrl, {
+          credentials: "include",
+        });
+        const projectsData = await projectsResponse.json();
+        if (projectsResponse.status === 401) {
+          setError("Your session has expired. Please sign in again.");
+          setUser(null);
+          return;
+        }
+        if (!projectsResponse.ok || !projectsData.success) {
+          throw new Error(projectsData.error?.message || "Unable to load projects.");
+        }
+
+        const availableProjects = projectsData.projects as Project[];
+        let project = availableProjects[0];
+        if (!project) {
+          const createResponse = await fetch(projectsUrl, {
+            method: "POST",
+            credentials: "include",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ title: "My first project" }),
+          });
+          const createData = await createResponse.json();
+          if (createResponse.status === 401) {
+            setError("Your session has expired. Please sign in again.");
+            setUser(null);
+            return;
+          }
+          if (!createResponse.ok || !createData.success) {
+            throw new Error(
+              createData.error?.message || "Unable to create a project."
+            );
+          }
+          project = createData.project as Project;
+          availableProjects.push(project);
+        }
+
+        if (active) {
+          setWorkspaceId(workspace.id);
+          setProjectId(project.id);
+          setProjects(availableProjects);
+          setWorkspaceRole(workspace.role);
+          setProjectRole(project.role || workspace.role);
+        }
+      } catch (loadError) {
+        if (active) {
+          setError(
+            loadError instanceof Error
+              ? loadError.message
+              : "Unable to load project access."
+          );
+        }
+      } finally {
+        if (active) setScopeLoading(false);
+      }
+    }
+
+    void loadProjectScope();
+    return () => {
+      active = false;
+    };
+  }, [user, workspaceId]);
+
+  async function createProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!workspaceId || !newProjectTitle.trim()) return;
+    setProjectError("");
+    try {
+      const response = await fetch(
+        `${API}/api/v1/workspaces/${encodeURIComponent(workspaceId)}/projects`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title: newProjectTitle.trim() }),
+        }
+      );
+      const data = await response.json();
+      if (response.status === 401) {
+        setError("Your session has expired. Please sign in again.");
+        setUser(null);
+        return;
+      }
+      if (!response.ok || !data.success) {
+        throw new Error(data.error?.message || "Unable to create a project.");
+      }
+      const createdProject = data.project as Project;
+      setProjects((current) => [...current, createdProject]);
+      setProjectId(createdProject.id);
+      setProjectRole(createdProject.role || workspaceRole);
+      setNewProjectTitle("");
+    } catch (createError) {
+      setProjectError(
+        createError instanceof Error ? createError.message : "Unable to create a project."
+      );
+    }
+  }
+
+  useEffect(() => {
+    if (!user) return;
     async function fetchJobs() {
       setLoadingJobs(true);
 
       try {
-        const response = await fetch(`${API}/api/jobs`);
+        const response = await fetch(`${API}/api/jobs`, {
+          credentials: "include",
+        });
         const data = await response.json();
-
-        if (data.success) {
+        if (response.status === 401) {
+          setError("Your session has expired. Please sign in again.");
+          setUser(null);
+        } else if (response.status === 403) {
+          setError(data.error?.message || "You do not have permission to view these jobs.");
+        } else if (!response.ok || !data.success) {
+          throw new Error(data.error?.message || "Unable to load job history.");
+        } else {
           setJobs(data.jobs);
         }
-      } catch {
-        setError("Unable to load job history.");
+      } catch (loadError) {
+        setError(
+          loadError instanceof Error
+            ? loadError.message
+            : "Unable to load job history."
+        );
       } finally {
         setLoadingJobs(false);
       }
     }
 
     fetchJobs();
-  }, []);
+  }, [user]);
 
   useEffect(() => {
-    if (!job || job.status === "completed" || job.status === "failed") {
+    if (!user || !job || job.status === "completed" || job.status === "failed") {
       return;
     }
 
     const timer = setInterval(async () => {
       try {
-        const response = await fetch(`${API}/api/jobs/${job.id}`);
+        const response = await fetch(`${API}/api/jobs/${job.id}`, {
+          credentials: "include",
+        });
         const data = await response.json();
-        if (data.success) setJob(data.job);
+        if (response.status === 401) {
+          setError("Your session has expired. Please sign in again.");
+          setUser(null);
+        } else if (response.status === 403) {
+          setError(data.error?.message || "You do not have permission to view this job.");
+        } else if (!response.ok || !data.success) {
+          throw new Error(data.error?.message || "Unable to refresh job status.");
+        } else {
+          setJob(data.job);
+        }
       } catch {
         setError("Unable to connect to the backend.");
       }
     }, 2000);
 
     return () => clearInterval(timer);
-  }, [job]);
+  }, [job, user]);
+
+  useEffect(() => {
+    if (!user || !projectId) return;
+    let active = true;
+    async function loadAssistantConversation() {
+      try {
+        const response = await fetch(
+          `${API}/api/v1/projects/${encodeURIComponent(projectId)}/assistant/conversations`,
+          { credentials: "include" }
+        );
+        const data = await response.json();
+        if (response.status === 401) {
+          setError("Your session has expired. Please sign in again.");
+          setUser(null);
+          return;
+        }
+        if (!response.ok || !data.success) {
+          throw new Error(data.error?.message || "Unable to load assistant history.");
+        }
+        if (active) setAssistantConversation(data.conversations);
+      } catch (loadError) {
+        if (active) {
+          setAssistantError(
+            loadError instanceof Error
+              ? loadError.message
+              : "Unable to load assistant history."
+          );
+        }
+      }
+    }
+    void loadAssistantConversation();
+    return () => {
+      active = false;
+    };
+  }, [user, projectId]);
+
+  useEffect(() => {
+    if (
+      !user ||
+      !projectId ||
+      !assistantWorkflowId ||
+      !assistantWorkflowStatus ||
+      !["queued", "planning", "running"].includes(assistantWorkflowStatus)
+    ) {
+      return;
+    }
+    const workflowId = assistantWorkflowId;
+    let active = true;
+    let checking = false;
+    async function refreshAssistantWorkflow() {
+      if (checking) return;
+      checking = true;
+      try {
+        const response = await fetch(
+          `${API}/api/v1/projects/${encodeURIComponent(projectId)}/assistant/workflows/${encodeURIComponent(workflowId)}`,
+          { credentials: "include" }
+        );
+        const data = await response.json();
+        if (response.status === 401) {
+          setError("Your session has expired. Please sign in again.");
+          setUser(null);
+          return;
+        }
+        if (!response.ok || !data.success) {
+          throw new Error(data.error?.message || "Unable to refresh assistant status.");
+        }
+        if (!active) return;
+        const workflow = data.workflow as AssistantWorkflow;
+        setAssistantWorkflow(workflow);
+        if (["completed", "failed"].includes(workflow.status)) {
+          const historyResponse = await fetch(
+            `${API}/api/v1/projects/${encodeURIComponent(projectId)}/assistant/conversations`,
+            { credentials: "include" }
+          );
+          const historyData = await historyResponse.json();
+          if (historyResponse.ok && historyData.success && active) {
+            setAssistantConversation(historyData.conversations);
+          }
+        }
+      } catch (pollError) {
+        if (active) {
+          setAssistantError(
+            pollError instanceof Error
+              ? pollError.message
+              : "Unable to refresh assistant status."
+          );
+        }
+      } finally {
+        checking = false;
+      }
+    }
+    const timer = setInterval(() => {
+      void refreshAssistantWorkflow();
+    }, 1000);
+    void refreshAssistantWorkflow();
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [assistantWorkflowId, assistantWorkflowStatus, projectId, user]);
+
+  async function handleAssistantSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!projectId || !assistantPrompt.trim()) return;
+    setAssistantSubmitting(true);
+    setAssistantError("");
+    try {
+      const response = await fetch(
+        `${API}/api/v1/projects/${encodeURIComponent(projectId)}/assistant/messages`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ prompt: assistantPrompt }),
+        }
+      );
+      const data = await response.json();
+      if (response.status === 401) {
+        setError("Your session has expired. Please sign in again.");
+        setUser(null);
+        return;
+      }
+      if (!response.ok || !data.success) {
+        throw new Error(data.error?.message || "Unable to submit assistant prompt.");
+      }
+      setAssistantWorkflow(data.workflow);
+      setAssistantPrompt("");
+    } catch (submitError) {
+      setAssistantError(
+        submitError instanceof Error
+          ? submitError.message
+          : "Unable to submit assistant prompt."
+      );
+    } finally {
+      setAssistantSubmitting(false);
+    }
+  }
+
+  async function handleAuthentication(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    try {
+      const response = await fetch(`${API}/api/v1/auth/${authMode}`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.error?.message || data.message || "Authentication failed.");
+      }
+      setWorkspaceId("");
+      setWorkspaces([]);
+      setProjectId("");
+      setProjectRole("");
+      setProjects([]);
+      setWorkspaceRole("");
+      setJobs([]);
+      setJob(null);
+      setAssistantWorkflow(null);
+      setAssistantConversation([]);
+      setAssistantError("");
+      setUser(data.user);
+      setPassword("");
+    } catch (authError) {
+      setError(
+        authError instanceof Error
+          ? authError.message
+          : "Authentication failed."
+      );
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      const response = await fetch(`${API}/api/v1/auth/logout`, {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!response.ok) {
+        throw new Error("Unable to end your session. Please try again.");
+      }
+      setUser(null);
+      setWorkspaceId("");
+      setWorkspaces([]);
+      setProjectId("");
+      setProjectRole("");
+      setProjects([]);
+      setWorkspaceRole("");
+      setJobs([]);
+      setJob(null);
+      setAssistantWorkflow(null);
+      setAssistantConversation([]);
+      setAssistantError("");
+      setError("");
+    } catch (logoutError) {
+      setError(
+        logoutError instanceof Error
+          ? logoutError.message
+          : "Unable to end your session."
+      );
+    }
+  }
 
   async function handleUpload() {
-    if (!file) return;
+    if (!file || !workspaceId || !projectId) return;
 
     setUploading(true);
     setUploadProgress(0);
@@ -91,7 +568,9 @@ function App() {
     try {
       const uploadedJob = await new Promise<Job>((resolve, reject) => {
         const request = new XMLHttpRequest();
-        request.open("POST", `${API}/api/upload`);
+        const query = new URLSearchParams({ workspaceId, projectId });
+        request.open("POST", `${API}/api/upload?${query.toString()}`);
+        request.withCredentials = true;
 
         request.upload.addEventListener("progress", (event) => {
           if (event.lengthComputable) {
@@ -102,7 +581,12 @@ function App() {
         });
 
         request.addEventListener("load", () => {
-          let data: { success?: boolean; message?: string; job?: Job };
+          let data: {
+            success?: boolean;
+            message?: string;
+            error?: { message?: string };
+            job?: Job;
+          };
 
           try {
             data = JSON.parse(request.responseText);
@@ -117,7 +601,11 @@ function App() {
             !data.success ||
             !data.job
           ) {
-            reject(new Error(data.message || "Upload failed"));
+            reject(
+              new Error(
+                data.error?.message || data.message || "Upload failed"
+              )
+            );
             return;
           }
 
@@ -147,12 +635,161 @@ function App() {
 
   const thumbnailName = job?.thumbnail?.split(/[\\/]/).pop();
 
+  if (authLoading) {
+    return (
+      <main className="app">
+        <nav className="navbar">
+          <div className="brand">CLIP<span>FLOW</span></div>
+          <div className="nav-label">VIDEO PROCESSING PLATFORM</div>
+        </nav>
+        <p className="auth-loading">Checking your session...</p>
+      </main>
+    );
+  }
+
+  if (!user) {
+    return (
+      <main className="app">
+        <nav className="navbar">
+          <div className="brand">CLIP<span>FLOW</span></div>
+          <div className="nav-label">VIDEO PROCESSING PLATFORM</div>
+        </nav>
+        <section className="hero">
+          <div className="eyebrow">YOUR VIDEO WORKFLOW, SIMPLIFIED</div>
+          <h1>Turn videos into <span>possibilities.</span></h1>
+          <p>Sign in to securely access your workspaces and video projects.</p>
+        </section>
+        <form className="auth-card" onSubmit={handleAuthentication}>
+          <div className="section-heading">
+            <h2>{authMode === "login" ? "Sign in" : "Create your account"}</h2>
+            <span>Secure workspace access</span>
+          </div>
+          {new URLSearchParams(window.location.search).has("invite") && (
+            <p className="collaboration-message">
+              A workspace invitation is attached. Sign in with the invited email address to accept it.
+            </p>
+          )}
+          <label>
+            Email
+            <input
+              type="email"
+              autoComplete="email"
+              required
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+            />
+          </label>
+          <label>
+            Password
+            <input
+              type="password"
+              autoComplete={authMode === "login" ? "current-password" : "new-password"}
+              minLength={authMode === "register" ? 12 : undefined}
+              required
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          </label>
+          {error && <p className="error" role="alert">{error}</p>}
+          <button className="upload-button" type="submit">
+            {authMode === "login" ? "Sign in" : "Create account"}
+          </button>
+          <p className="auth-switch">
+            {authMode === "login" ? "New to CLIPFLOW?" : "Already have an account?"}{" "}
+            <button
+              type="button"
+              onClick={() => {
+                setError("");
+                setAuthMode(authMode === "login" ? "register" : "login");
+              }}
+            >
+              {authMode === "login" ? "Create an account" : "Sign in"}
+            </button>
+          </p>
+        </form>
+        <footer>CLIPFLOW · Video processing made simple.</footer>
+      </main>
+    );
+  }
+
+  if (scopeLoading || !projectId) {
+    return (
+      <main className="app">
+        <nav className="navbar">
+          <div className="brand">CLIP<span>FLOW</span></div>
+          <button className="nav-action" onClick={handleLogout}>Sign out</button>
+        </nav>
+        <p className="auth-loading">{error || "Loading your project..."}</p>
+      </main>
+    );
+  }
+
   return (
     <main className="app">
       <nav className="navbar">
         <div className="brand">CLIP<span>FLOW</span></div>
-        <div className="nav-label">VIDEO PROCESSING PLATFORM</div>
+        <div className="nav-user">
+          {workspaces.length > 1 && (
+            <label className="workspace-picker">
+              Workspace
+              <select
+                aria-label="Current workspace"
+                value={workspaceId}
+                onChange={(event) => {
+                  setWorkspaceId(event.target.value);
+                  setProjects([]);
+                  setProjectId("");
+                  setProjectRole("");
+                }}
+              >
+                {workspaces.map((workspace) => (
+                  <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="project-picker">
+            Project
+            <select
+              aria-label="Current project"
+              value={projectId}
+              onChange={(event) => {
+                const nextProject = projects.find(
+                  (project) => project.id === event.target.value
+                );
+                setProjectId(event.target.value);
+                setProjectRole(nextProject?.role || workspaceRole);
+              }}
+            >
+              {projects.map((project) => (
+                <option key={project.id} value={project.id}>{project.title}</option>
+              ))}
+            </select>
+          </label>
+          <span>{user.displayName || user.email}</span>
+          <button className="nav-action" onClick={handleLogout}>Sign out</button>
+        </div>
       </nav>
+
+      <form className="new-project-form" onSubmit={createProject}>
+        <label htmlFor="new-project-title">Create project</label>
+        <input
+          id="new-project-title"
+          value={newProjectTitle}
+          onChange={(event) => setNewProjectTitle(event.target.value)}
+          maxLength={120}
+          placeholder="Project name"
+          disabled={workspaceRole === "viewer"}
+        />
+        <button
+          type="submit"
+          className="editor-button"
+          disabled={!newProjectTitle.trim() || workspaceRole === "viewer"}
+        >
+          Create
+        </button>
+        {projectError && <p className="error" role="alert">{projectError}</p>}
+      </form>
 
       <section className="hero">
         <div className="eyebrow">YOUR VIDEO WORKFLOW, SIMPLIFIED</div>
@@ -196,9 +833,13 @@ function App() {
           <button
             className="upload-button"
             onClick={handleUpload}
-            disabled={!file || uploading}
+            disabled={!file || uploading || projectRole === "viewer"}
           >
-            {uploading ? "Uploading..." : "Upload and process video"}
+            {uploading
+              ? "Uploading..."
+              : projectRole === "viewer"
+                ? "You have view-only access"
+                : "Upload and process video"}
           </button>
 
           {uploading && (
@@ -250,6 +891,7 @@ function App() {
                     className="thumbnail"
                     src={`${API}/api/jobs/download-thumbnail/${encodeURIComponent(thumbnailName)}`}
                     alt="Generated video thumbnail"
+                    crossOrigin="use-credentials"
                   />
                 )}
                 <video
@@ -257,6 +899,7 @@ function App() {
                   src={`${API}/api/jobs/video/${encodeURIComponent(job.filename)}`}
                   controls
                   playsInline
+                  crossOrigin="use-credentials"
                 />
               </div>
             )}
@@ -264,6 +907,118 @@ function App() {
             {job.status === "failed" && (
               <p className="error">{job.error || "Video processing failed."}</p>
             )}
+          </div>
+        )}
+      </section>
+
+      <TimelineEditor
+        key={projectId}
+        workspaceId={workspaceId}
+        projectId={projectId}
+        canEdit={projectRole !== "viewer"}
+        onSessionExpired={handleSessionExpired}
+      />
+
+      <CollaborationPanel
+        key={`${workspaceId}:${projectId}`}
+        workspaceId={workspaceId}
+        projectId={projectId}
+        workspaceRole={workspaceRole}
+        onSessionExpired={handleSessionExpired}
+        onInvitationAccepted={handleInvitationAccepted}
+      />
+
+      <CreatorPreferences onSessionExpired={handleSessionExpired} />
+
+      <section className="assistant-card" aria-labelledby="assistant-heading">
+        <div className="section-heading">
+          <h2 id="assistant-heading">AI editing assistant</h2>
+          <span>Project-aware editing</span>
+        </div>
+        <p className="assistant-note">
+          Ask for timeline edits in natural language. The assistant uses your project timeline and
+          only applies validated editing operations. Generate subtitles from a media asset to make
+          its transcript available to the assistant; it cannot analyze video scenes.
+        </p>
+        <form className="assistant-form" onSubmit={handleAssistantSubmit}>
+          <label htmlFor="assistant-prompt">What would you like to change?</label>
+          <textarea
+            id="assistant-prompt"
+            rows={3}
+            maxLength={4000}
+            value={assistantPrompt}
+            onChange={(event) => setAssistantPrompt(event.target.value)}
+            placeholder="For example: trim the opening clip to its first 20 seconds."
+            disabled={projectRole === "viewer" || assistantSubmitting}
+          />
+          <button
+            className="upload-button"
+            type="submit"
+            disabled={
+              projectRole === "viewer" ||
+              assistantSubmitting ||
+              !assistantPrompt.trim()
+            }
+          >
+            {assistantSubmitting
+              ? "Submitting..."
+              : projectRole === "viewer"
+                ? "You have view-only access"
+                : "Ask the assistant"}
+          </button>
+        </form>
+        {assistantError && <p className="error" role="alert">{assistantError}</p>}
+        {assistantWorkflow && (
+          <div className="assistant-workflow" aria-live="polite">
+            <div className="section-heading">
+              <strong>Current request</strong>
+              <span className={`status ${assistantWorkflow.status}`}>
+                {assistantWorkflow.status}
+              </span>
+            </div>
+            <div className="progress-track">
+              <div
+                className="progress-fill"
+                style={{ width: `${assistantWorkflow.progress}%` }}
+              />
+            </div>
+            <p className="progress-label">{assistantWorkflow.progress}% complete</p>
+            {assistantWorkflow.plan?.message && (
+              <p className="assistant-response">{assistantWorkflow.plan.message}</p>
+            )}
+            {assistantWorkflow.render && (
+              <div className="assistant-render">
+                <p>
+                  Export: {assistantWorkflow.render.status}
+                  {assistantWorkflow.render.status !== "completed" &&
+                    ` — ${assistantWorkflow.render.currentStage} (${assistantWorkflow.render.progress}%)`}
+                </p>
+                {assistantWorkflow.render.downloadUrl && (
+                  <a
+                    className="editor-button editor-button-primary"
+                    href={`${API}${assistantWorkflow.render.downloadUrl}`}
+                    download
+                  >
+                    Download finished video
+                  </a>
+                )}
+              </div>
+            )}
+            {assistantWorkflow.error && (
+              <p className="error">{assistantWorkflow.error}</p>
+            )}
+          </div>
+        )}
+        {assistantConversation.length > 0 && (
+          <div className="assistant-history">
+            <h3>Recent assistant conversations</h3>
+            {assistantConversation.slice(0, 5).map((item) => (
+              <article className="assistant-message" key={item.id}>
+                <p><strong>You:</strong> {item.prompt}</p>
+                {item.response && <p><strong>CLIPFLOW:</strong> {item.response}</p>}
+                <span className={`status ${item.status}`}>{item.status}</span>
+              </article>
+            ))}
           </div>
         )}
       </section>

@@ -1,0 +1,10 @@
+process.env.NODE_ENV = "test";
+process.env.DATABASE_URL ??= "postgresql://test:test@localhost:5432/clipflow_test";
+process.env.AI_PROVIDER = "mock";
+process.env.AI_MODEL = "";
+process.env.AI_BASE_URL = "https://api.openai.com/v1";
+process.env.GROQ_BASE_URL = "https://api.groq.com/openai/v1";
+process.env.GROQ_TRANSCRIPTION_MODEL = "whisper-large-v3-turbo";
+process.env.OPENAI_API_KEY = "";
+process.env.AI_API_KEY = "";
+process.env.GROQ_API_KEY = "";

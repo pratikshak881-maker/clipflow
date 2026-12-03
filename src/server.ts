@@ -9,12 +9,26 @@ import jobsRouter from "./routes/jobs.js";
 import uploadRouter from "./routes/upload.js";
 import authRouter from "./routes/auth.js";
 import workspacesRouter from "./routes/workspaces.js";
+import projectsRouter from "./routes/projects.js";
+import mediaRouter from "./routes/media.js";
+import editingRouter from "./routes/editing.js";
+import assistantRouter from "./routes/assistant.js";
+import collaborationRouter from "./routes/collaboration.js";
+import preferencesRouter from "./routes/preferences.js";
 import { verifyDatabaseSchema } from "./services/jobService.js";
 import { cleanupAbandonedUploads } from "./services/uploadCleanupService.js";
 import {
   startVideoWorker,
   stopVideoWorker,
 } from "./workers/videoWorker.js";
+import {
+  startRenderWorker,
+  stopRenderWorker,
+} from "./workers/renderWorker.js";
+import {
+  startAiAgentWorker,
+  stopAiAgentWorker,
+} from "./workers/aiAgentWorker.js";
 import { pool } from "./config/database.js";
 import { env } from "./config/env.js";
 import {
@@ -99,6 +113,12 @@ apiV1Router.get("/health", (_req, res) => {
 });
 apiV1Router.use("/auth", authRouter);
 apiV1Router.use("/workspaces", workspacesRouter);
+apiV1Router.use("/", projectsRouter);
+apiV1Router.use("/", mediaRouter);
+apiV1Router.use("/", editingRouter);
+apiV1Router.use("/", assistantRouter);
+apiV1Router.use("/", collaborationRouter);
+apiV1Router.use("/", preferencesRouter);
 
 app.use("/api", apiLimiter);
 app.use("/api/upload", uploadLimiter);
@@ -160,6 +180,8 @@ function shutdown(signal: NodeJS.Signals): Promise<void> {
     };
 
     await attemptShutdown("Video worker shutdown", stopVideoWorker);
+    await attemptShutdown("Render worker shutdown", stopRenderWorker);
+    await attemptShutdown("AI assistant worker shutdown", stopAiAgentWorker);
 
     if (cleanupInProgress) {
       await attemptShutdown("Upload cleanup shutdown", () => cleanupInProgress!);
@@ -206,6 +228,8 @@ async function startServer(): Promise<void> {
     }, 24 * 60 * 60 * 1000);
 
     await startVideoWorker();
+    await startRenderWorker();
+    await startAiAgentWorker();
     httpServer = app.listen(PORT, () => {
       logger.info("server_listening", { port: PORT });
     });

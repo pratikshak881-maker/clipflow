@@ -1,4 +1,8 @@
 import dotenv from "dotenv";
+import {
+  resolveAiConfiguration,
+  resolveGroqTranscriptionConfiguration,
+} from "./aiConfig.js";
 
 dotenv.config();
 
@@ -43,6 +47,49 @@ if (nodeEnv === "production" && corsOrigins.length === 0) {
   throw new Error("CORS_ORIGINS must be set in production");
 }
 
+function validatedBaseUrl(value: string, settingName: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`${settingName} must be a valid HTTP(S) URL`);
+  }
+  if (
+    !["http:", "https:"].includes(parsed.protocol) ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new Error(`${settingName} must use HTTP or HTTPS without credentials or query values`);
+  }
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+const groqBaseUrl = validatedBaseUrl(
+  process.env.GROQ_BASE_URL?.trim() || "https://api.groq.com/openai/v1",
+  "GROQ_BASE_URL"
+);
+const aiBaseUrl = validatedBaseUrl(
+  process.env.AI_BASE_URL?.trim() || "https://api.openai.com/v1",
+  "AI_BASE_URL"
+);
+const provider = process.env.AI_PROVIDER;
+const aiConfiguration = resolveAiConfiguration({
+  nodeEnv,
+  provider,
+  apiKey: process.env.OPENAI_API_KEY,
+  legacyApiKey: process.env.AI_API_KEY,
+  groqApiKey: process.env.GROQ_API_KEY,
+  model: process.env.AI_MODEL,
+  baseUrl: provider?.trim() === "groq" ? groqBaseUrl : aiBaseUrl,
+});
+const transcriptionConfiguration = resolveGroqTranscriptionConfiguration({
+  apiKey: process.env.GROQ_API_KEY,
+  model: process.env.GROQ_TRANSCRIPTION_MODEL?.trim() || "whisper-large-v3-turbo",
+  baseUrl: groqBaseUrl,
+});
+
 export const env = Object.freeze({
   databaseUrl,
   nodeEnv,
@@ -50,4 +97,6 @@ export const env = Object.freeze({
   port,
   corsOrigins,
   trustProxy: process.env.TRUST_PROXY === "true",
+  ai: aiConfiguration,
+  transcription: transcriptionConfiguration,
 });

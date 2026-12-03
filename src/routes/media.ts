@@ -1,0 +1,256 @@
+import { randomUUID } from "node:crypto";
+import express from "express";
+import rateLimit from "express-rate-limit";
+import multer from "multer";
+import fs from "node:fs";
+import { promises as fsPromises } from "node:fs";
+import path from "node:path";
+import { authenticate } from "../middleware/authenticate.js";
+import { HttpError } from "../middleware/errorHandler.js";
+import {
+  createMediaAsset,
+  getProjectMediaAsset,
+  listProjectMedia,
+  probeMediaFile,
+} from "../services/mediaAssetService.js";
+import {
+  isUuid,
+  requireProjectPermission,
+} from "../services/authorizationService.js";
+import { transcribeProjectMedia } from "../services/transcriptionService.js";
+import { logger } from "../utils/logger.js";
+
+const router = express.Router();
+const uploadFolder = path.resolve("uploads");
+const allowedTypes: Record<string, { mimeTypes: string[]; kind: "video" | "audio" | "image" }> = {
+  ".mp4": { mimeTypes: ["video/mp4"], kind: "video" },
+  ".mov": { mimeTypes: ["video/quicktime"], kind: "video" },
+  ".mkv": { mimeTypes: ["video/x-matroska", "video/mkv"], kind: "video" },
+  ".webm": { mimeTypes: ["video/webm"], kind: "video" },
+  ".mp3": { mimeTypes: ["audio/mpeg"], kind: "audio" },
+  ".m4a": { mimeTypes: ["audio/mp4", "audio/x-m4a"], kind: "audio" },
+  ".wav": { mimeTypes: ["audio/wav", "audio/x-wav"], kind: "audio" },
+  ".ogg": { mimeTypes: ["audio/ogg"], kind: "audio" },
+  ".flac": { mimeTypes: ["audio/flac", "audio/x-flac"], kind: "audio" },
+  ".aac": { mimeTypes: ["audio/aac"], kind: "audio" },
+  ".png": { mimeTypes: ["image/png"], kind: "image" },
+  ".jpg": { mimeTypes: ["image/jpeg"], kind: "image" },
+  ".jpeg": { mimeTypes: ["image/jpeg"], kind: "image" },
+  ".webp": { mimeTypes: ["image/webp"], kind: "image" },
+};
+const storage = multer.diskStorage({
+  destination: (_req, _file, callback) => callback(null, uploadFolder),
+  filename: (_req, file, callback) => {
+    callback(null, `${randomUUID()}${path.extname(file.originalname).toLowerCase()}`);
+  },
+});
+const upload = multer({
+  storage,
+  limits: { fileSize: 500 * 1024 * 1024, files: 1, fields: 0, parts: 1 },
+  fileFilter: (_req, file, callback) => {
+    const extension = path.extname(file.originalname).toLowerCase();
+    const type = allowedTypes[extension];
+    if (type?.mimeTypes.includes(file.mimetype)) {
+      callback(null, true);
+    } else {
+      callback(new Error("Unsupported media extension or MIME type"));
+    }
+  },
+});
+
+router.use(authenticate);
+const transcriptionLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Transcription limit reached. Please try again later.",
+  },
+});
+
+function requireIds(
+  workspaceId: unknown,
+  projectId: unknown
+): { workspaceId: string; projectId: string } {
+  if (!isUuid(workspaceId) || !isUuid(projectId)) {
+    throw new HttpError(400, "INVALID_PROJECT_SCOPE", "Workspace and project IDs must be valid UUIDs");
+  }
+  return { workspaceId, projectId };
+}
+
+function safeStoragePath(storageKey: string): string {
+  if (
+    path.basename(storageKey) !== storageKey ||
+    !/^[a-zA-Z0-9_-]+\.(mp4|mov|mkv|webm|mp3|m4a|wav|ogg|flac|aac|png|jpe?g|webp)$/i.test(storageKey)
+  ) {
+    throw new Error("Stored media key is invalid");
+  }
+  return path.resolve(uploadFolder, storageKey);
+}
+
+async function removeUpload(filePath: string): Promise<void> {
+  try {
+    await fsPromises.unlink(filePath);
+  } catch (error) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "ENOENT"
+    ) return;
+    logger.error("media_upload_cleanup_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+router.post(
+  "/workspaces/:workspaceId/projects/:projectId/media",
+  async (req, res, next) => {
+    const user = req.authUser;
+    if (!user) {
+      next(new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue"));
+      return;
+    }
+    let scope: { workspaceId: string; projectId: string };
+    try {
+      scope = requireIds(req.params.workspaceId, req.params.projectId);
+      await requireProjectPermission(user.id, scope.workspaceId, scope.projectId, "edit");
+      await fsPromises.mkdir(uploadFolder, { recursive: true });
+    } catch (error) {
+      next(error);
+      return;
+    }
+
+    upload.single("media")(req, res, async (uploadError) => {
+      if (uploadError) {
+        if (req.file) await removeUpload(req.file.path);
+        const tooLarge =
+          uploadError instanceof multer.MulterError &&
+          uploadError.code === "LIMIT_FILE_SIZE";
+        next(new HttpError(
+          tooLarge ? 413 : 400,
+          tooLarge ? "UPLOAD_TOO_LARGE" : "UPLOAD_REJECTED",
+          tooLarge ? "Media exceeds the 500 MB upload limit" : uploadError.message
+        ));
+        return;
+      }
+      const file = req.file;
+      if (!file) {
+        next(new HttpError(400, "MEDIA_REQUIRED", "Upload a file using the 'media' field"));
+        return;
+      }
+      const mediaType = allowedTypes[path.extname(file.originalname).toLowerCase()];
+      if (!mediaType) {
+        await removeUpload(file.path);
+        next(new HttpError(400, "MEDIA_TYPE_REJECTED", "Unsupported media type"));
+        return;
+      }
+
+      let metadata: Awaited<ReturnType<typeof probeMediaFile>>;
+      try {
+        metadata = await probeMediaFile(file.path);
+      } catch (error) {
+        await removeUpload(file.path);
+        logger.error("media_upload_probe_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        next(new HttpError(400, "MEDIA_VALIDATION_FAILED", "Uploaded media could not be validated"));
+        return;
+      }
+
+      try {
+        const asset = await createMediaAsset({
+          userId: user.id,
+          workspaceId: scope.workspaceId,
+          projectId: scope.projectId,
+          originalFilename: file.originalname,
+          storageKey: file.filename,
+          mimeType: file.mimetype,
+          sizeBytes: file.size,
+          mediaKind: mediaType.kind,
+        }, metadata);
+        res.status(201).json({ success: true, asset });
+      } catch (error) {
+        await removeUpload(file.path);
+        if (error instanceof HttpError) {
+          next(error);
+        } else {
+          logger.error("media_asset_creation_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          next(error);
+        }
+      }
+    });
+  }
+);
+
+router.get("/projects/:projectId/media", async (req, res, next) => {
+  try {
+    const user = req.authUser;
+    if (!user) throw new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue");
+    const { projectId } = req.params;
+    if (!isUuid(projectId)) throw new HttpError(400, "INVALID_PROJECT_ID", "Project ID is invalid");
+    const assets = await listProjectMedia(user.id, projectId);
+    res.json({ success: true, assets });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/projects/:projectId/media/:assetId/stream", async (req, res, next) => {
+  try {
+    const user = req.authUser;
+    if (!user) throw new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue");
+    const { projectId, assetId } = req.params;
+    if (!isUuid(projectId) || !isUuid(assetId)) {
+      throw new HttpError(400, "INVALID_MEDIA_ID", "Project and asset IDs must be valid UUIDs");
+    }
+    const asset = await getProjectMediaAsset(user.id, projectId, assetId);
+    if (!asset) throw new HttpError(404, "MEDIA_NOT_FOUND", "Media asset not found");
+    const filePath = safeStoragePath(asset.storageKey);
+    if (!fs.existsSync(filePath)) {
+      throw new HttpError(404, "MEDIA_NOT_FOUND", "Media file not found");
+    }
+    res.type(asset.mimeType).sendFile(filePath, (error) => {
+      if (error && !res.headersSent) next(error);
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post(
+  "/projects/:projectId/media/:assetId/transcription",
+  transcriptionLimiter,
+  async (req, res, next) => {
+    try {
+      const user = req.authUser;
+      if (!user) {
+        throw new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue");
+      }
+      const { projectId, assetId } = req.params;
+      if (!isUuid(projectId) || !isUuid(assetId)) {
+        throw new HttpError(400, "INVALID_MEDIA_ID", "Project and asset IDs must be valid UUIDs");
+      }
+      const body = req.body ?? {};
+      if (
+        typeof body !== "object" ||
+        body === null ||
+        Array.isArray(body) ||
+        Object.keys(body).length > 0
+      ) {
+        throw new HttpError(400, "INVALID_BODY", "Transcription does not accept request fields");
+      }
+      const caption = await transcribeProjectMedia(user.id, projectId, assetId);
+      res.status(201).json({ success: true, caption });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+export default router;

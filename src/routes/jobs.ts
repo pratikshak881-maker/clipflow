@@ -1,242 +1,182 @@
 import express from "express";
-import fs from "fs";
-import path from "path";
+import fs from "node:fs";
+import path from "node:path";
 
+import { authenticate } from "../middleware/authenticate.js";
+import { HttpError } from "../middleware/errorHandler.js";
 import {
-  createJob,
-  getJob,
+  createJobFromAsset,
   getAllJobs,
+  getJob,
+  getJobForFilename,
+  getJobForThumbnail,
 } from "../services/jobService.js";
 import {
-  getVideoInfo,
+  isUuid,
+  getReadableAsset,
+  requireProjectPermission,
+} from "../services/authorizationService.js";
+import {
   generateThumbnail,
+  getVideoInfo,
 } from "../services/videoService.js";
 
 const router = express.Router();
+const videoFilenamePattern = /^[a-zA-Z0-9_-]+\.(mp4|mov|mkv|webm)$/i;
+const thumbnailFilenamePattern = /^[a-zA-Z0-9_-]+\.png$/i;
 
-router.post("/", async (req, res) => {
+router.use(authenticate);
+
+function requireUserId(req: express.Request): string {
+  if (!req.authUser) {
+    throw new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue");
+  }
+  return req.authUser.id;
+}
+
+function requireVideoFilename(value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    path.basename(value) !== value ||
+    !videoFilenamePattern.test(value)
+  ) {
+    throw new HttpError(400, "INVALID_FILENAME", "Invalid video filename");
+  }
+  return value;
+}
+
+router.post("/", async (req, res, next) => {
   try {
-    const { filename } = req.body;
-
-    if (typeof filename !== "string" || filename.trim().length === 0) {
-      res.status(400).json({
-        success: false,
-        message: "A valid filename is required",
-      });
-      return;
+    const userId = requireUserId(req);
+    const { filename, workspaceId, projectId } = req.body ?? {};
+    const safeFilename = requireVideoFilename(filename);
+    if (!isUuid(workspaceId) || !isUuid(projectId)) {
+      throw new HttpError(
+        400,
+        "INVALID_PROJECT_SCOPE",
+        "Valid workspaceId and projectId are required"
+      );
+    }
+    await requireProjectPermission(
+      userId,
+      workspaceId,
+      projectId,
+      "edit"
+    );
+    if (!fs.existsSync(path.resolve("uploads", safeFilename))) {
+      throw new HttpError(404, "MEDIA_NOT_FOUND", "Media asset not found");
     }
 
-    const safeFilename = filename.trim();
-
-    if (
-      path.basename(safeFilename) !== safeFilename ||
-      !/^[a-zA-Z0-9_-]+\.(mp4|mov|mkv|webm)$/i.test(safeFilename)
-    ) {
-      res.status(400).json({
-        success: false,
-        message: "Invalid video filename",
-      });
-      return;
-    }
-
-    const videoPath = path.resolve("uploads", safeFilename);
-
-    if (!fs.existsSync(videoPath)) {
-      res.status(404).json({
-        success: false,
-        message: "Uploaded video not found",
-      });
-      return;
-    }
-
-    const job = await createJob(safeFilename);
-
-    res.status(201).json({
-      success: true,
-      job,
-    });
+    const job = await createJobFromAsset(
+      safeFilename,
+      workspaceId,
+      projectId,
+      userId
+    );
+    res.status(201).json({ success: true, job });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error instanceof Error ? error.message : String(error),
-    });
+    next(error);
   }
 });
 
-router.get("/", async (_req, res) => {
+router.get("/", async (req, res, next) => {
   try {
-    const jobs = await getAllJobs();
-
-    res.json({
-      success: true,
-      jobs,
-    });
+    const jobs = await getAllJobs(requireUserId(req));
+    res.json({ success: true, jobs });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error instanceof Error ? error.message : String(error),
-    });
+    next(error);
   }
 });
 
-router.get("/:id", async (req, res) => {
+router.get("/:id", async (req, res, next) => {
   try {
+    const userId = requireUserId(req);
     const id = req.params.id;
-    if (typeof id !== "string" || id.trim().length === 0) {
-      res.status(400).json({
-        success: false,
-        message: "A valid job ID is required",
-      });
-      return;
+    if (!isUuid(id)) {
+      throw new HttpError(400, "INVALID_JOB_ID", "A valid job ID is required");
     }
-
-    const job = await getJob(id);
-
-    if (!job) {
-      res.status(404).json({
-        success: false,
-        message: "Job not found",
-      });
-      return;
-    }
-
-    res.json({
-      success: true,
-      job,
-    });
+    const job = await getJob(id, userId);
+    if (!job) throw new HttpError(404, "JOB_NOT_FOUND", "Job not found");
+    res.json({ success: true, job });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error instanceof Error ? error.message : String(error),
-    });
+    next(error);
   }
 });
 
-router.get("/video-info/:filename", async (req, res) => {
+router.get("/video-info/:filename", async (req, res, next) => {
   try {
-    const filename = req.params.filename;
-    if (
-      typeof filename !== "string" ||
-      path.basename(filename) !== filename ||
-      !/^[a-zA-Z0-9_-]+\.(mp4|mov|mkv|webm)$/i.test(filename)
-    ) {
-      res.status(400).json({
-        success: false,
-        message: "Invalid video filename",
-      });
-      return;
-    }
-
-    const videoInfo = await getVideoInfo(filename);
-
-    res.json({
-      success: true,
-      videoInfo,
-    });
+    const userId = requireUserId(req);
+    const filename = requireVideoFilename(req.params.filename);
+    const asset = await getReadableAsset(userId, filename);
+    if (!asset) throw new HttpError(404, "MEDIA_NOT_FOUND", "Media not found");
+    const videoInfo = await getVideoInfo(asset.storageKey);
+    res.json({ success: true, videoInfo });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error instanceof Error ? error.message : String(error),
-    });
+    next(error);
   }
 });
 
-router.get("/thumbnail/:filename", async (req, res) => {
+router.get("/thumbnail/:filename", async (req, res, next) => {
   try {
-    const filename = req.params.filename;
-    if (
-      typeof filename !== "string" ||
-      path.basename(filename) !== filename ||
-      !/^[a-zA-Z0-9_-]+\.(mp4|mov|mkv|webm)$/i.test(filename)
-    ) {
-      res.status(400).json({
-        success: false,
-        message: "Invalid video filename",
-      });
-      return;
-    }
-
-    const thumbnail = await generateThumbnail(filename);
-
+    const userId = requireUserId(req);
+    const filename = requireVideoFilename(req.params.filename);
+    const asset = await getReadableAsset(userId, filename);
+    if (!asset) throw new HttpError(404, "MEDIA_NOT_FOUND", "Media not found");
+    const thumbnail = await generateThumbnail(asset.storageKey);
     res.json({
       success: true,
       message: "Thumbnail generated successfully",
       thumbnail,
     });
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error instanceof Error ? error.message : String(error),
-    });
+    next(error);
   }
 });
 
-router.get("/download-thumbnail/:filename", (req, res) => {
-  const requestedFilename = req.params.filename;
-  if (typeof requestedFilename !== "string") {
-    res.status(400).json({
-      success: false,
-      message: "Invalid thumbnail filename",
-    });
-    return;
-  }
-
-  const filename = path.basename(requestedFilename);
-  if (!/^[a-zA-Z0-9_-]+\.png$/i.test(filename)) {
-    res.status(400).json({
-      success: false,
-      message: "Invalid thumbnail filename",
-    });
-    return;
-  }
-
-  const thumbnailPath = path.resolve("thumbnails", filename);
-
-  res.download(thumbnailPath, filename, (error) => {
-    if (error && !res.headersSent) {
-      res.status(404).json({
-        success: false,
-        message: "Thumbnail not found",
-      });
+router.get("/download-thumbnail/:filename", async (req, res, next) => {
+  try {
+    const userId = requireUserId(req);
+    const requestedFilename = req.params.filename;
+    if (
+      typeof requestedFilename !== "string" ||
+      path.basename(requestedFilename) !== requestedFilename ||
+      !thumbnailFilenamePattern.test(requestedFilename)
+    ) {
+      throw new HttpError(400, "INVALID_FILENAME", "Invalid thumbnail filename");
     }
-  });
+    const thumbnailKey = path.join("thumbnails", requestedFilename);
+    const job = await getJobForThumbnail(thumbnailKey, userId);
+    if (!job) {
+      throw new HttpError(404, "THUMBNAIL_NOT_FOUND", "Thumbnail not found");
+    }
+    const thumbnailPath = path.resolve("thumbnails", requestedFilename);
+    if (!fs.existsSync(thumbnailPath)) {
+      throw new HttpError(404, "THUMBNAIL_NOT_FOUND", "Thumbnail not found");
+    }
+    res.sendFile(thumbnailPath, (error) => {
+      if (error && !res.headersSent) next(error);
+    });
+  } catch (error) {
+    next(error);
+  }
 });
 
-router.get("/video/:filename", (req, res) => {
-  const requestedFilename = req.params.filename;
-
-  if (typeof requestedFilename !== "string") {
-    res.status(400).json({
-      success: false,
-      message: "Invalid video filename",
+router.get("/video/:filename", async (req, res, next) => {
+  try {
+    const userId = requireUserId(req);
+    const filename = requireVideoFilename(req.params.filename);
+    const job = await getJobForFilename(filename, userId);
+    if (!job) throw new HttpError(404, "VIDEO_NOT_FOUND", "Video not found");
+    const videoPath = path.resolve("uploads", job.filename);
+    if (!fs.existsSync(videoPath)) {
+      throw new HttpError(404, "VIDEO_NOT_FOUND", "Video not found");
+    }
+    res.sendFile(videoPath, (error) => {
+      if (error && !res.headersSent) next(error);
     });
-    return;
+  } catch (error) {
+    next(error);
   }
-
-  const filename = path.basename(requestedFilename);
-
-  if (
-    filename !== requestedFilename ||
-    !/^[a-zA-Z0-9_-]+\.(mp4|mov|mkv|webm)$/i.test(filename)
-  ) {
-    res.status(400).json({
-      success: false,
-      message: "Invalid video filename",
-    });
-    return;
-  }
-
-  const videoPath = path.resolve("uploads", filename);
-
-  if (!fs.existsSync(videoPath)) {
-    res.status(404).json({
-      success: false,
-      message: "Video not found",
-    });
-    return;
-  }
-
-  res.sendFile(videoPath);
 });
 
 export default router;

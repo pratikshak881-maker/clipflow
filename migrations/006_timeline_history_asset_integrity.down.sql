@@ -1,0 +1,2 @@
+DROP TABLE project_version_assets;
+DROP TABLE project_timeline_history_assets;

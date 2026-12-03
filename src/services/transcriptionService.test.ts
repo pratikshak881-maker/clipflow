@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { TranscriptionProviderError } from "../ai/groqTranscriptionProvider.js";
+import { HttpError } from "../middleware/errorHandler.js";
+import type {
+  SpeechTranscriber,
+  TranscriptionServiceDependencies,
+} from "./transcriptionService.js";
+import { transcribeProjectMedia } from "./transcriptionService.js";
+
+const userId = "test-user";
+const projectId = "test-project";
+const assetId = "test-asset";
+const fixtureStorageKey = "test-video.mp4";
+const transcript = {
+  text: "A test transcript.",
+  segments: [{ start: 0, end: 1, text: "A test transcript." }],
+  model: "test-whisper-model",
+};
+
+function dependencies(
+  overrides: Partial<TranscriptionServiceDependencies> = {}
+): TranscriptionServiceDependencies {
+  const transcriber: SpeechTranscriber = {
+    async transcribe(audio) {
+      assert.ok(audio.byteLength > 0);
+      return transcript;
+    },
+  };
+  return {
+    authorizeProjectScope: async (_userId, _projectId, permission) => {
+      assert.equal(permission, "edit");
+      return { workspaceId: "test-workspace", role: "owner" };
+    },
+    getProjectMediaAsset: async () => ({
+      storageKey: fixtureStorageKey,
+      mimeType: "video/mp4",
+    }),
+    transcriberFactory: () => transcriber,
+    saveCaption: async () => ({
+      id: "test-caption",
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+    }),
+    ...overrides,
+  };
+}
+
+async function transcriptionTempDirectories(): Promise<Set<string>> {
+  const entries = await fs.readdir(os.tmpdir());
+  return new Set(entries.filter((entry) => entry.startsWith("clipflow-transcription-")));
+}
+
+test("transcription extracts audio, returns timed text, persists its scoped caption, and cleans temporary files", async () => {
+  const before = await transcriptionTempDirectories();
+  let savedInput:
+    | {
+        workspaceId: string;
+        projectId: string;
+        assetId: string;
+        userId: string;
+        transcription: typeof transcript;
+      }
+    | undefined;
+  const result = await transcribeProjectMedia(
+    userId,
+    projectId,
+    assetId,
+    dependencies({
+      saveCaption: async (input) => {
+        savedInput = input;
+        return {
+          id: "saved-caption",
+          createdAt: new Date("2026-01-01T00:00:00.000Z"),
+        };
+      },
+    })
+  );
+  const after = await transcriptionTempDirectories();
+
+  assert.deepEqual(result, {
+    id: "saved-caption",
+    projectId,
+    mediaAssetId: assetId,
+    text: transcript.text,
+    segments: transcript.segments,
+    model: transcript.model,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+  assert.deepEqual(savedInput, {
+    workspaceId: "test-workspace",
+    projectId,
+    assetId,
+    userId,
+    transcription: transcript,
+  });
+  assert.deepEqual([...after].filter((entry) => !before.has(entry)), []);
+});
+
+test("transcription rejects unsupported media types before invoking the provider", async () => {
+  let providerCalled = false;
+  await assert.rejects(
+    transcribeProjectMedia(
+      userId,
+      projectId,
+      assetId,
+      dependencies({
+        getProjectMediaAsset: async () => ({
+          storageKey: fixtureStorageKey,
+          mimeType: "image/png",
+        }),
+        transcriberFactory: () => {
+          providerCalled = true;
+          throw new Error("Provider must not be constructed");
+        },
+      })
+    ),
+    (error: unknown) =>
+      error instanceof HttpError &&
+      error.statusCode === 415 &&
+      error.code === "MEDIA_TYPE_NOT_SUPPORTED"
+  );
+  assert.equal(providerCalled, false);
+});
+
+test("transcription denies unauthorized users before asset lookup", async () => {
+  let assetLookupCalled = false;
+  await assert.rejects(
+    transcribeProjectMedia(
+      userId,
+      projectId,
+      assetId,
+      dependencies({
+        authorizeProjectScope: async () => {
+          throw new HttpError(403, "PROJECT_PERMISSION_DENIED", "Forbidden");
+        },
+        getProjectMediaAsset: async () => {
+          assetLookupCalled = true;
+          return undefined;
+        },
+      })
+    ),
+    (error: unknown) =>
+      error instanceof HttpError && error.statusCode === 403
+  );
+  assert.equal(assetLookupCalled, false);
+});
+
+test("transcription provider failures are surfaced without persisting captions", async () => {
+  let saveCalled = false;
+  const failingTranscriber: SpeechTranscriber = {
+    async transcribe() {
+      throw new TranscriptionProviderError("Speech transcription failed with HTTP 429");
+    },
+  };
+  await assert.rejects(
+    transcribeProjectMedia(
+      userId,
+      projectId,
+      assetId,
+      dependencies({
+        transcriberFactory: () => failingTranscriber,
+        saveCaption: async () => {
+          saveCalled = true;
+          throw new Error("Caption persistence must not run");
+        },
+      })
+    ),
+    (error: unknown) =>
+      error instanceof HttpError &&
+      error.statusCode === 502 &&
+      error.code === "TRANSCRIPTION_FAILED"
+  );
+  assert.equal(saveCalled, false);
+});
+
+test("database failures are propagated and temporary audio is cleaned", async () => {
+  const before = await transcriptionTempDirectories();
+  const databaseError = new Error("Database unavailable");
+  await assert.rejects(
+    transcribeProjectMedia(
+      userId,
+      projectId,
+      assetId,
+      dependencies({
+        saveCaption: async () => {
+          throw databaseError;
+        },
+      })
+    ),
+    (error: unknown) => error === databaseError
+  );
+  const after = await transcriptionTempDirectories();
+  assert.deepEqual([...after].filter((entry) => !before.has(entry)), []);
+});

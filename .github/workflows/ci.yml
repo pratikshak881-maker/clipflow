@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: clipflow_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d clipflow_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/clipflow_test
+      NODE_ENV: test
+      PORT: 5000
+      CORS_ORIGINS: http://localhost:5173
+      AI_MODEL: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install system media tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - name: Install backend dependencies
+        run: npm ci
+      - name: Build backend
+        run: npm run build
+      - name: Unit tests and backend type-check
+        run: |
+          npm test
+          npx tsc --noEmit
+      - name: Apply database migrations
+        run: npm run db:migrate
+      - name: Generate integration media fixture
+        run: |
+          mkdir -p uploads
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=size=320x240:rate=24 -f lavfi -i sine=frequency=1000:sample_rate=48000 -t 2 -c:v libx264 -pix_fmt yuv420p -c:a aac -y uploads/test-video.mp4
+      - name: Start backend for integration tests
+        run: |
+          npx tsx src/server.ts > /tmp/clipflow-api.log 2>&1 &
+          echo $! > /tmp/clipflow-api.pid
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://localhost:5000/health > /dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          cat /tmp/clipflow-api.log
+          exit 1
+      - name: Database-backed security and editing tests
+        env:
+          CLIPFLOW_TEST_API_URL: http://localhost:5000
+        run: npm run test:security
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Frontend tests, build and lint
+        working-directory: frontend
+        run: |
+          npm test
+          npm run build
+          npm run lint

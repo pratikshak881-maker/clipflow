@@ -1,0 +1,9 @@
+.env
+.git
+node_modules
+frontend
+dist
+uploads
+outputs
+thumbnails
+*.log
