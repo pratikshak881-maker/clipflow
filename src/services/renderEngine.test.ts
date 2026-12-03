@@ -1,6 +1,26 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { buildSrt, videoEffectFilter } from "./renderEngine.js";
+
+const ffmpegAvailable = spawnSync("ffmpeg", ["-version"]).status === 0;
+
+test(
+  "every colour-grade effect is accepted by ffmpeg",
+  { skip: !ffmpegAvailable },
+  () => {
+    for (const effect of ["grayscale", "sepia", "vignette", "cinematic", "vivid", "warm", "cool", "noir"]) {
+      const filter = videoEffectFilter(effect);
+      assert.ok(filter, effect);
+      const result = spawnSync(
+        "ffmpeg",
+        ["-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=10:duration=0.5", "-vf", filter, "-f", "null", "-"],
+        { encoding: "utf8" }
+      );
+      assert.equal(result.status, 0, `${effect}: ${result.stderr}`);
+    }
+  }
+);
 
 test("videoEffectFilter maps known effects and ignores unknown ones", () => {
   assert.equal(videoEffectFilter("grayscale"), "hue=s=0");

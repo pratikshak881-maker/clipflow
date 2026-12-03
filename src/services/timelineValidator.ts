@@ -53,6 +53,10 @@ const keyframeProperties = new Set([
   "volume",
   "muteAudio",
 ]);
+export const clipEffects = [
+  "none", "grayscale", "sepia", "vignette", "cinematic", "vivid", "warm", "cool", "noir",
+];
+
 const clipPropertyKeys = new Set([
   "x",
   "y",
@@ -218,8 +222,8 @@ function parseProperties(
     }
   }
   if (input.effect !== undefined) {
-    if (!["none", "grayscale", "sepia", "vignette"].includes(String(input.effect))) {
-      invalid("properties.effect must be none, grayscale, sepia, or vignette");
+    if (!clipEffects.includes(String(input.effect))) {
+      invalid(`properties.effect must be one of: ${clipEffects.join(", ")}`);
     }
     output.effect = input.effect;
   }

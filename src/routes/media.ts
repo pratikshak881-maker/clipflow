@@ -20,6 +20,8 @@ import {
 } from "../services/authorizationService.js";
 import { transcribeProjectMedia } from "../services/transcriptionService.js";
 import { analyzeProjectMedia, getProjectTranscriptInsights } from "../services/mediaAnalysisService.js";
+import { searchProjectTranscripts } from "../services/searchService.js";
+import { generateScriptVideo, SCRIPT_STYLES } from "../services/scriptVideoService.js";
 import { PLATFORM_PRESETS, type PlatformPreset } from "../services/transcriptInsights.js";
 import { logger } from "../utils/logger.js";
 
@@ -72,6 +74,19 @@ const transcriptionLimiter = rateLimit({
   message: {
     success: false,
     message: "Transcription limit reached. Please try again later.",
+  },
+});
+
+const scriptVideoLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 6,
+  store: new PostgresRateLimitStore("script-video"),
+  passOnStoreError: true,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Script-to-video limit reached. Please try again later.",
   },
 });
 
@@ -257,6 +272,52 @@ router.post(
     }
   }
 );
+
+router.get("/projects/:projectId/search", async (req, res, next) => {
+  try {
+    const user = req.authUser;
+    if (!user) {
+      throw new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue");
+    }
+    const { projectId } = req.params;
+    if (!isUuid(projectId)) {
+      throw new HttpError(400, "INVALID_PROJECT_ID", "Project ID must be a valid UUID");
+    }
+    const query = typeof req.query.q === "string" ? req.query.q : "";
+    const hits = await searchProjectTranscripts(user.id, projectId, query);
+    res.json({ success: true, hits });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/script-video/styles", (_req, res) => {
+  res.json({
+    success: true,
+    styles: Object.entries(SCRIPT_STYLES).map(([id, style]) => ({ id, name: style.name })),
+  });
+});
+
+router.post("/projects/:projectId/script-to-video", scriptVideoLimiter, async (req, res, next) => {
+  try {
+    const user = req.authUser;
+    if (!user) {
+      throw new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue");
+    }
+    const { projectId } = req.params;
+    if (!isUuid(projectId)) {
+      throw new HttpError(400, "INVALID_PROJECT_ID", "Project ID must be a valid UUID");
+    }
+    const body = req.body ?? {};
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      throw new HttpError(400, "INVALID_BODY", "Request body must be a JSON object");
+    }
+    const asset = await generateScriptVideo(user.id, projectId, body.script, body.style);
+    res.status(201).json({ success: true, asset });
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.get("/projects/:projectId/media/:assetId/analysis", async (req, res, next) => {
   try {

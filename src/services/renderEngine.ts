@@ -68,7 +68,7 @@ function numberText(value: number): string {
   return Number(value.toFixed(6)).toString();
 }
 
-function escapeFilterPath(value: string): string {
+export function escapeFilterPath(value: string): string {
   return value
     .replace(/\\/g, "\\\\")
     .replace(/:/g, "\\:")
@@ -86,6 +86,16 @@ export function videoEffectFilter(effect: unknown): string | undefined {
       return "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131";
     case "vignette":
       return "vignette=PI/4";
+    case "cinematic":
+      return "eq=contrast=1.12:saturation=0.9,colorbalance=rs=-0.06:bs=0.06:rh=0.07:bh=-0.07";
+    case "vivid":
+      return "eq=saturation=1.5:contrast=1.08";
+    case "warm":
+      return "colorbalance=rs=0.1:gs=0.02:bs=-0.1:rh=0.06:bh=-0.06";
+    case "cool":
+      return "colorbalance=rs=-0.1:bs=0.12:rh=-0.05:bh=0.07";
+    case "noir":
+      return "hue=s=0,eq=contrast=1.35:brightness=-0.04";
     default:
       return undefined;
   }
@@ -301,7 +311,7 @@ function drawTextFilter(
   return `[${outputLabel}]drawtext=fontfile='${escapeFilterPath(fontFile)}':textfile='${escapeFilterPath(textFile)}':fontcolor=${color}:fontsize=${size}:x='${x}':y='${y}':enable='${enable}'${box}[${output}]`;
 }
 
-async function findFontFile(): Promise<string> {
+export async function findFontFile(): Promise<string> {
   const candidates = [
     process.env.CLIPFLOW_FONT_FILE,
     process.platform === "win32"
