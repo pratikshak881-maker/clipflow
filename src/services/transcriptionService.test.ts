@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +16,24 @@ const userId = "test-user";
 const projectId = "test-project";
 const assetId = "test-asset";
 const fixtureStorageKey = "test-video.mp4";
+
+// Generates the media fixture when absent so the suite also runs on a clean checkout (CI).
+test.before(async () => {
+  const fixturePath = path.resolve("uploads", fixtureStorageKey);
+  try {
+    await fs.access(fixturePath);
+    return;
+  } catch {
+    await fs.mkdir(path.dirname(fixturePath), { recursive: true });
+  }
+  execFileSync("ffmpeg", [
+    "-hide_banner", "-loglevel", "error",
+    "-f", "lavfi", "-i", "testsrc=size=320x240:rate=24",
+    "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000",
+    "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+    "-y", fixturePath,
+  ]);
+});
 const transcript = {
   text: "A test transcript.",
   segments: [{ start: 0, end: 1, text: "A test transcript." }],
