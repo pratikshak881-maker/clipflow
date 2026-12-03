@@ -131,6 +131,53 @@ export async function analyzeMediaFile(
   };
 }
 
+const contextAnalysisCache = new Map<string, MediaAnalysis | null>();
+const maximumContextRanges = 40;
+
+// Best-effort: an analysis failure must never block the assistant.
+export async function getAnalysisContext(
+  assets: Array<Record<string, unknown>>
+): Promise<Record<string, unknown>[]> {
+  const results: Record<string, unknown>[] = [];
+  for (const asset of assets.slice(0, 3)) {
+    if (
+      typeof asset.id !== "string" ||
+      typeof asset.storage_key !== "string" ||
+      typeof asset.mime_type !== "string" ||
+      asset.status !== "ready" ||
+      !(asset.mime_type.startsWith("video/") || asset.mime_type.startsWith("audio/"))
+    ) {
+      continue;
+    }
+    const cacheKey = `${asset.id}:${asset.storage_key}`;
+    let analysis = contextAnalysisCache.get(cacheKey);
+    if (analysis === undefined) {
+      try {
+        analysis = await analyzeMediaFile(
+          mediaPath(asset.storage_key),
+          asset.mime_type.startsWith("video/")
+        );
+      } catch {
+        analysis = null;
+      }
+      contextAnalysisCache.set(cacheKey, analysis);
+    }
+    if (!analysis) continue;
+    const round = (value: number) => Math.round(value * 100) / 100;
+    results.push({
+      mediaAssetId: asset.id,
+      durationSeconds: round(analysis.durationSeconds),
+      silences: analysis.silences
+        .slice(0, maximumContextRanges)
+        .map((s) => ({ start: round(s.start), end: round(s.end) })),
+      scenes: analysis.scenes
+        .slice(0, maximumContextRanges)
+        .map((s) => ({ start: round(s.start), end: round(s.end) })),
+    });
+  }
+  return results;
+}
+
 export async function analyzeProjectMedia(
   userId: string,
   projectId: string,

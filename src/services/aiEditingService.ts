@@ -13,6 +13,7 @@ import { getProjectTimeline, performAssistantTimelineOperations } from "./timeli
 import { logger } from "../utils/logger.js";
 import { getCreatorPreferences } from "./creatorPreferenceService.js";
 import { createRenderJob, getRenderJob } from "./renderService.js";
+import { getAnalysisContext } from "./mediaAnalysisService.js";
 
 const promptLimit = 4000;
 const conversationContextLimit = 8;
@@ -285,7 +286,8 @@ function projectContext(
   timeline: Awaited<ReturnType<typeof getProjectTimeline>>,
   media: Record<string, unknown>[],
   captions: Record<string, unknown>[],
-  creatorPreferences: Awaited<ReturnType<typeof getCreatorPreferences>>
+  creatorPreferences: Awaited<ReturnType<typeof getCreatorPreferences>>,
+  mediaAnalysis: Record<string, unknown>[]
 ): string {
   const context = {
     project: {
@@ -330,6 +332,7 @@ function projectContext(
       height: asset.height,
     })),
     captions,
+    mediaAnalysis,
   };
   const serialized = JSON.stringify(context);
   if (serialized.length > 64 * 1024) {
@@ -348,7 +351,7 @@ Choose a clarification instead of guessing when a target clip, time range, trans
 
 Supported editing mappings:
 - Trim/cut/split: use the existing clip ID and explicit timeline seconds. Use trim for keeping a range, cut for removing a range, and split for a cut point.
-- Silence removal: use silenceRemoval on an audio-capable clip; it is applied by the existing FFmpeg renderer.
+- Silence removal: use silenceRemoval on an audio-capable clip; it is applied by the existing FFmpeg renderer. When context.mediaAnalysis lists measured silence ranges for the clip's asset, you may instead cut those ranges (source-time seconds) from the clip; never invent ranges that are not in mediaAnalysis. mediaAnalysis scenes are measured visual cut points (no semantic meaning), usable as split points or Shorts boundaries.
 - Subtitles: create subtitle items only from transcript/caption segments present in the supplied context or explicitly provided by the user. Convert each segment's start/end values to start/duration. If no transcript exists, ask for one; never fabricate dialogue.
 - Audio extraction: use extractAudio with an existing video clip and an existing audio track. MP3 export is a separate authorized render action.
 - Long-video summaries: summarize only transcript/caption text provided in context. Without it, ask for a transcript rather than summarize unseen content.
@@ -536,11 +539,12 @@ export async function processAssistantWorkflow(
       ),
       getCreatorPreferences(workflow.user_id),
     ]);
+    const mediaAnalysis = await getAnalysisContext(media);
     const provider = providerFactory();
     const messages: AiMessage[] = [
       {
         role: "system",
-        content: `${assistantInstructions}\nCurrent project context JSON:\n${projectContext(project, timeline, media, captions, creatorPreferences)}`,
+        content: `${assistantInstructions}\nCurrent project context JSON:\n${projectContext(project, timeline, media, captions, creatorPreferences, mediaAnalysis)}`,
       },
       ...priorMessages,
       { role: "user", content: workflow.prompt_text },
