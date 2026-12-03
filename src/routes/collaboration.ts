@@ -3,6 +3,12 @@ import { authenticate } from "../middleware/authenticate.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { isUuid } from "../services/authorizationService.js";
 import {
+  addProjectComment,
+  deleteProjectComment,
+  getProjectLiveState,
+  listProjectComments,
+} from "../services/commentService.js";
+import {
   acceptWorkspaceInvitation,
   createWorkspaceInvitation,
   listProjectMembers,
@@ -51,6 +57,56 @@ function requiredRole<const T extends readonly string[]>(
   }
   return value as T[number];
 }
+
+router.get("/projects/:projectId/comments", async (req, res, next) => {
+  try {
+    const comments = await listProjectComments(
+      requireUserId(req),
+      requireUuid(req.params.projectId, "project ID")
+    );
+    res.json({ success: true, comments });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/projects/:projectId/comments", async (req, res, next) => {
+  try {
+    const comment = await addProjectComment(
+      requireUserId(req),
+      requireUuid(req.params.projectId, "project ID"),
+      requestObject(req.body)
+    );
+    res.status(201).json({ success: true, comment });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.delete("/projects/:projectId/comments/:commentId", async (req, res, next) => {
+  try {
+    await deleteProjectComment(
+      requireUserId(req),
+      requireUuid(req.params.projectId, "project ID"),
+      req.params.commentId ?? ""
+    );
+    res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/projects/:projectId/live", async (req, res, next) => {
+  try {
+    const live = await getProjectLiveState(
+      requireUserId(req),
+      requireUuid(req.params.projectId, "project ID")
+    );
+    res.json({ success: true, ...live });
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.get("/workspaces/:workspaceId/members", async (req, res, next) => {
   try {
