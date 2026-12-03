@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { API } from "./api";
 import MediaInsightsPanel from "./MediaInsightsPanel";
+import CreativeTools from "./CreativeTools";
+import type { SearchHit } from "./CreativeTools";
 import ProjectComments from "./ProjectComments";
 import {
   moveClip,
@@ -419,6 +421,58 @@ export default function TimelineEditor({
       });
     } catch {
       // The operation error is already shown by applyOperation.
+    }
+  }
+
+  async function addSegmentToTimeline(hit: SearchHit): Promise<void> {
+    const asset = assets.find((candidate) => candidate.id === hit.assetId);
+    if (!asset) return;
+    try {
+      const type = mediaTrackType(asset);
+      const track = await ensureTrack(type);
+      const latestTrack =
+        timelineStateRef.current?.timeline.tracks.find((candidate) => candidate.id === track.id) ??
+        track;
+      const start = latestTrack.clips.reduce(
+        (end, clip) => Math.max(end, clip.start + clip.duration),
+        0
+      );
+      const duration = Math.max(1, Math.round((hit.end - hit.start) * 1000) / 1000);
+      await applyOperation({
+        type: "addClip",
+        trackId: track.id,
+        clip: {
+          id: crypto.randomUUID(),
+          type: type === "video" ? "video" : "audio",
+          assetId: asset.id,
+          start,
+          duration,
+          sourceStart: hit.start,
+          sourceDuration: duration,
+          playbackRate: 1,
+          layer: 0,
+          properties: {},
+          keyframes: [],
+        },
+      });
+    } catch {
+      // The operation error is already shown by applyOperation.
+    }
+  }
+
+  async function addGeneratedVideo(assetId: string): Promise<void> {
+    try {
+      const media = await request<{ assets: MediaAsset[] }>(
+        `${projectPath}/media`,
+        onSessionExpired
+      );
+      setAssets(media.assets);
+      const created = media.assets.find((asset) => asset.id === assetId);
+      if (created) await addMediaToTimeline(created);
+    } catch (mediaError) {
+      setEditorError(
+        mediaError instanceof Error ? mediaError.message : "Unable to refresh media."
+      );
     }
   }
 
@@ -943,6 +997,13 @@ export default function TimelineEditor({
                     : {})}
                 />
               )}
+              <CreativeTools
+                projectId={projectId}
+                canEdit={canEdit}
+                onSessionExpired={onSessionExpired}
+                onUseSegment={(hit) => void addSegmentToTimeline(hit)}
+                onScriptVideoCreated={(assetId) => void addGeneratedVideo(assetId)}
+              />
               {canEdit && (
                 <form className="text-clip-form" onSubmit={(event) => void addTextClip(event)}>
                   <label htmlFor="text-overlay">Add text overlay</label>
@@ -1180,6 +1241,11 @@ export default function TimelineEditor({
                           <option value="grayscale">Black &amp; white</option>
                           <option value="sepia">Sepia</option>
                           <option value="vignette">Vignette</option>
+                          <option value="cinematic">Cinematic</option>
+                          <option value="vivid">Vivid</option>
+                          <option value="warm">Warm</option>
+                          <option value="cool">Cool</option>
+                          <option value="noir">Noir</option>
                         </select>
                       </label>
                       <label>

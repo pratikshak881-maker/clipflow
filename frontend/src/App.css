@@ -193,7 +193,8 @@ body {
   font-size: 10px;
 }
 
-.text-clip-form {
+.text-clip-form,
+.creative-tools {
   display: grid;
   gap: 8px;
   margin-top: 18px;
@@ -201,6 +202,59 @@ body {
   border-top: 1px solid #29334a;
   color: #cbd2e2;
   font-size: 12px;
+}
+
+.creative-form {
+  display: grid;
+  gap: 8px;
+}
+
+.creative-form textarea,
+.creative-form input,
+.creative-form select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  border: 1px solid #29334a;
+  border-radius: 8px;
+  background: #0d1220;
+  color: #e7ebf5;
+  font: inherit;
+}
+
+.creative-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+
+.search-hits {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.search-hits li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  align-items: center;
+  padding: 8px;
+  border: 1px solid #29334a;
+  border-radius: 8px;
+}
+
+.search-hits span {
+  margin-left: 6px;
+  color: #929bb2;
+  font-size: 10px;
+}
+
+.search-hits p {
+  margin: 4px 0 0;
+  color: #cbd2e2;
 }
 
 .editor-main {
