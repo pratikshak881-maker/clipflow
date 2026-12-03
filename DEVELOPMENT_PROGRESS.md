@@ -19,9 +19,9 @@ Status labels describe verified work, not intent. Phase numbers follow the 23-ph
 | 4 AI agent | **DONE** | Groq chat + Whisper adapters, mock provider, durable workflow queue, strict plan validation, transcript-aware prompts, tracked exports. Plan whitelist (`assistantPlan.ts`) does not yet cover `blur`/`effect`. |
 | 5 Long-form editing | **DONE (scoped)** | Transcription, chapters, filler and retake detection, silence/scene analysis, audio enhancement export option. Filler detection is segment-level only. |
 | 6 Shorts/Reels/TikTok | **DONE (scoped)** | Highlight candidates, platform presets (TikTok/Reels/Shorts), "create all N shorts". No face-aware vertical reframing. |
-| 7 Text/image/script-to-video | **NOT STARTED** | Needs external visual-generation and speech providers. |
-| 8 Multimodal intelligence | **NOT STARTED** | Frame analysis, embeddings, semantic search. |
-| 9 Style/meme intelligence | **NOT STARTED** | Reference analysis and template matching. |
+| 7 Text/image/script-to-video | **PARTIAL** | Script-to-video renders text scenes (4 styles, silent audio, ffmpeg) into a media asset. No AI visuals or voice (needs external providers). |
+| 8 Multimodal intelligence | **PARTIAL** | Lexical (TF-IDF) search over transcripts with "Add clip". No frame analysis or embeddings. |
+| 9 Style/meme intelligence | **PARTIAL** | Colour-grade presets (cinematic, vivid, warm, cool, noir). No reference-video analysis or meme template matching. |
 | 10 Effects | **DONE (scoped)** | Blur, grayscale, sepia, vignette, opacity, fades, transitions, speed. No keyframes or animated graphics. |
 | 11 Creator memory | **DONE (scoped)** | Preferences plus searchable notes injected into assistant context. Preferences are not learned automatically. |
 | 12 Browser editor | **DONE (scoped)** | Drag/trim/nudge, zoom, volume, effects, captions burn-in, keyboard and ARIA support, responsive layout, cinematic intro. Not a full professional NLE. |
