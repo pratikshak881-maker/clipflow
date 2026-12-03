@@ -1,4 +1,10 @@
 .env
+.env.*
+!.env.example
+verify-groq-assistant.ps1
+*.pem
+*.key
+backups/
 node_modules/
 dist/
 uploads/
