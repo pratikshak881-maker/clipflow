@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc --outDir dist --rootDir src --declaration false --declarationMap false --sourceMap false",
     "start": "node dist/server.js",
-    "test": "node --import tsx --import ./src/config/testEnvironment.ts --test src/config/aiConfig.test.ts src/services/passwordService.test.ts src/services/timelineOperations.test.ts src/services/assistantPlan.test.ts src/services/transcriptionService.test.ts src/services/mediaAnalysisService.test.ts src/ai/openAiCompatibleProvider.test.ts src/ai/groqTranscriptionProvider.test.ts src/ai/mockAiProvider.test.ts",
+    "test": "node --import tsx --import ./src/config/testEnvironment.ts --test src/config/aiConfig.test.ts src/services/passwordService.test.ts src/services/timelineOperations.test.ts src/services/assistantPlan.test.ts src/services/transcriptionService.test.ts src/services/mediaAnalysisService.test.ts src/services/transcriptInsights.test.ts src/ai/openAiCompatibleProvider.test.ts src/ai/groqTranscriptionProvider.test.ts src/ai/mockAiProvider.test.ts",
     "test:security": "tsx --test src/tests/security.integration.test.ts",
     "dev": "tsx watch src/server.ts",
     "db:migrate": "tsx src/db/migrate.ts up",

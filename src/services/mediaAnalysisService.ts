@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
+import type { TranscriptionSegment } from "../ai/groqTranscriptionProvider.js";
+import { pool } from "../config/database.js";
 import { HttpError } from "../middleware/errorHandler.js";
+import { analyzeTranscript, type TranscriptInsights } from "./transcriptInsights.js";
 import { getAuthorizedProjectScope } from "./authorizationService.js";
 import { getProjectMediaAsset } from "./mediaAssetService.js";
 import { mediaPath } from "./transcriptionService.js";
@@ -176,6 +179,39 @@ export async function getAnalysisContext(
     });
   }
   return results;
+}
+
+export async function getProjectTranscriptInsights(
+  userId: string,
+  projectId: string,
+  assetId: string
+): Promise<TranscriptInsights> {
+  const scope = await getAuthorizedProjectScope(userId, projectId, "read");
+  const asset = await getProjectMediaAsset(userId, projectId, assetId);
+  if (!asset) {
+    throw new HttpError(404, "MEDIA_NOT_FOUND", "Media asset not found");
+  }
+  const result = await pool.query<{ content: { segments?: unknown } }>(
+    `SELECT content FROM captions
+     WHERE workspace_id = $1 AND project_id = $2 AND media_asset_id = $3
+     ORDER BY created_at DESC, id DESC LIMIT 1`,
+    [scope.workspaceId, projectId, assetId]
+  );
+  const content = result.rows[0]?.content;
+  if (!content) {
+    throw new HttpError(404, "TRANSCRIPT_NOT_FOUND", "Transcribe this media before requesting insights");
+  }
+  const segments = Array.isArray(content.segments)
+    ? content.segments.filter(
+        (s): s is TranscriptionSegment =>
+          typeof s === "object" &&
+          s !== null &&
+          typeof (s as TranscriptionSegment).start === "number" &&
+          typeof (s as TranscriptionSegment).end === "number" &&
+          typeof (s as TranscriptionSegment).text === "string"
+      )
+    : [];
+  return analyzeTranscript(segments);
 }
 
 export async function analyzeProjectMedia(

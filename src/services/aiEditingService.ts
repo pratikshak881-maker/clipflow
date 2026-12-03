@@ -14,6 +14,8 @@ import { logger } from "../utils/logger.js";
 import { getCreatorPreferences } from "./creatorPreferenceService.js";
 import { createRenderJob, getRenderJob } from "./renderService.js";
 import { getAnalysisContext } from "./mediaAnalysisService.js";
+import { analyzeTranscript } from "./transcriptInsights.js";
+import type { TranscriptionSegment } from "../ai/groqTranscriptionProvider.js";
 
 const promptLimit = 4000;
 const conversationContextLimit = 8;
@@ -355,7 +357,7 @@ Supported editing mappings:
 - Subtitles: create subtitle items only from transcript/caption segments present in the supplied context or explicitly provided by the user. Convert each segment's start/end values to start/duration. If no transcript exists, ask for one; never fabricate dialogue.
 - Audio extraction: use extractAudio with an existing video clip and an existing audio track. MP3 export is a separate authorized render action.
 - Long-video summaries: summarize only transcript/caption text provided in context. Without it, ask for a transcript rather than summarize unseen content.
-- Shorts/Reels: select scenes only from user-specified time ranges or supplied transcript/caption context. Ask for ranges/context when no semantic media content is supplied. Use setCanvas with 1080x1920 and fitMode cover for requested vertical output; do not claim that a platform post was published.
+- Shorts/Reels: select scenes only from user-specified time ranges, supplied transcript/caption context, or measured mediaAnalysis entries (transcriptInsightsFor.shortCandidates are heuristic, sentence-aligned windows ranked by speech density; chapters are pause-based and titled with their first words, not semantic summaries). Ask for ranges/context when no semantic media content is supplied. Use setCanvas with 1080x1920 and fitMode cover for requested vertical output; do not claim that a platform post was published.
 - Vertical conversion: setCanvas may use 1080x1920 (vertical), 1920x1080 (landscape), or 1080x1080 (square), with contain or cover fitting.
 - Hooks/captions: write new overlay copy only when requested. Use textOverlay for a hook and subtitles for timed captions; do not present marketing copy as a transcript.
 - Music/audio editing: use only existing asset IDs with replaceAudio/mixAudio, and use fade for fades. Ask which asset to use when the request does not identify one.
@@ -540,6 +542,20 @@ export async function processAssistantWorkflow(
       getCreatorPreferences(workflow.user_id),
     ]);
     const mediaAnalysis = await getAnalysisContext(media);
+    const transcriptInsights = captions
+      .map((caption) => {
+        const segments = (caption.content as { segments?: unknown } | null)?.segments;
+        if (!Array.isArray(segments)) return null;
+        const insights = analyzeTranscript(segments as TranscriptionSegment[]);
+        return {
+          mediaAssetId: caption.mediaAssetId,
+          chapters: insights.chapters.slice(0, 20),
+          fillerOnlySegments: insights.fillerOnlySegments.slice(0, 20),
+          shortCandidates: insights.shortCandidates.map(({ text: _text, ...rest }) => rest),
+        };
+      })
+      .filter((entry) => entry !== null);
+    mediaAnalysis.push(...transcriptInsights.map((entry) => ({ transcriptInsightsFor: entry })));
     const provider = providerFactory();
     const messages: AiMessage[] = [
       {

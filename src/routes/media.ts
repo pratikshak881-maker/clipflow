@@ -18,7 +18,7 @@ import {
   requireProjectPermission,
 } from "../services/authorizationService.js";
 import { transcribeProjectMedia } from "../services/transcriptionService.js";
-import { analyzeProjectMedia } from "../services/mediaAnalysisService.js";
+import { analyzeProjectMedia, getProjectTranscriptInsights } from "../services/mediaAnalysisService.js";
 import { logger } from "../utils/logger.js";
 
 const router = express.Router();
@@ -266,6 +266,23 @@ router.get("/projects/:projectId/media/:assetId/analysis", async (req, res, next
     }
     const analysis = await analyzeProjectMedia(user.id, projectId, assetId);
     res.json({ success: true, analysis });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/projects/:projectId/media/:assetId/insights", async (req, res, next) => {
+  try {
+    const user = req.authUser;
+    if (!user) {
+      throw new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue");
+    }
+    const { projectId, assetId } = req.params;
+    if (!isUuid(projectId) || !isUuid(assetId)) {
+      throw new HttpError(400, "INVALID_MEDIA_ID", "Project and asset IDs must be valid UUIDs");
+    }
+    const insights = await getProjectTranscriptInsights(user.id, projectId, assetId);
+    res.json({ success: true, insights });
   } catch (error) {
     next(error);
   }
