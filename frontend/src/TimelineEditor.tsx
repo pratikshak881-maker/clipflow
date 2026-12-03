@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { API } from "./api";
+import MediaInsightsPanel from "./MediaInsightsPanel";
 
 interface MediaAsset {
   id: string;
@@ -154,6 +155,7 @@ export default function TimelineEditor({
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [transcribingAssetId, setTranscribingAssetId] = useState("");
+  const [insightsAssetId, setInsightsAssetId] = useState("");
   const [transcriptions, setTranscriptions] = useState<Record<string, TranscriptCaption>>({});
   const [saving, setSaving] = useState(false);
   const [exportJob, setExportJob] = useState<RenderJob | null>(null);
@@ -694,6 +696,24 @@ export default function TimelineEditor({
                     <button
                       type="button"
                       className="editor-button"
+                      onClick={() =>
+                        setInsightsAssetId(insightsAssetId === asset.id ? "" : asset.id)
+                      }
+                      disabled={asset.status !== "ready"}
+                      aria-pressed={insightsAssetId === asset.id}
+                      aria-label={`Insights for ${asset.original_filename}`}
+                      hidden={
+                        !(
+                          asset.mime_type.startsWith("video/") ||
+                          asset.mime_type.startsWith("audio/")
+                        )
+                      }
+                    >
+                      Insights
+                    </button>
+                    <button
+                      type="button"
+                      className="editor-button"
                       onClick={() => void addMediaToTimeline(asset)}
                       disabled={!canEdit || saving || asset.status !== "ready"}
                       aria-label={`Add ${asset.original_filename} to timeline`}
@@ -703,6 +723,17 @@ export default function TimelineEditor({
                   </article>
                 ))}
               </div>
+              {insightsAssetId && assets.some((asset) => asset.id === insightsAssetId) && (
+                <MediaInsightsPanel
+                  key={insightsAssetId}
+                  projectId={projectId}
+                  assetId={insightsAssetId}
+                  filename={
+                    assets.find((asset) => asset.id === insightsAssetId)?.original_filename ?? ""
+                  }
+                  onSessionExpired={onSessionExpired}
+                />
+              )}
               {canEdit && (
                 <form className="text-clip-form" onSubmit={(event) => void addTextClip(event)}>
                   <label htmlFor="text-overlay">Add text overlay</label>

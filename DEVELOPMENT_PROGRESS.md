@@ -84,7 +84,7 @@ The previous repository roadmap below predates the user's 23-phase mission. Curr
 | Frontend nonlinear timeline editor and collaboration | **PARTIALLY IMPLEMENTED AND BROWSER-VERIFIED** (initial editor and role/preferences controls; broader UX/test coverage remains) |
 | AI prompt API, persisted conversation/workflows, plan validation, timeline tool execution and tracked MP4 export | **IMPLEMENTED; database-backed workflow not verified in this environment** |
 | Authenticated transcription and transcript-aware assistant context | **IMPLEMENTED; live provider verified, database integration test not run** |
-| Media analysis (silence + scene-change detection, `GET /api/v1/projects/:projectId/media/:assetId/analysis`) | **IMPLEMENTED AND TESTED** against generated real media; not yet fed to the assistant or UI |
+| Media analysis (silence + scene-change detection, `GET /api/v1/projects/:projectId/media/:assetId/analysis`) and transcript insights (`.../insights`: fillers, chapters, Shorts candidates) | **IMPLEMENTED AND TESTED** (generated media, synthetic transcripts); fed to the assistant and shown in the editor's per-asset Insights panel; filler detection is segment-level only (no word timestamps) |
 | Video understanding and multimodal indexing (semantic scenes, faces, objects, highlights, filler words, chapters) | **NOT IMPLEMENTED** |
 | Automated backend/integration/E2E suites | **PARTIALLY IMPLEMENTED** (password unit tests and focused database-backed security integration test; no comprehensive or E2E suite) |
 | Local container packaging and CI | **CONFIGURED, NOT CONTAINER-VERIFIED** (Docker unavailable in this environment) |
