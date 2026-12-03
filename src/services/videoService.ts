@@ -52,14 +52,22 @@ export function getVideoInfo(filename: string): Promise<VideoInfo> {
   });
 }
 
-export function generateThumbnail(filename: string): Promise<string> {
+export function thumbnailTimestamp(durationSeconds: number | undefined): number {
+  // A frame must exist at the timestamp; ffmpeg silently writes nothing past the end.
+  if (!durationSeconds || !Number.isFinite(durationSeconds) || durationSeconds <= 0) return 0;
+  return Math.min(2, Math.round((durationSeconds / 2) * 100) / 100);
+}
+
+export async function generateThumbnail(filename: string): Promise<string> {
   const videoPath = getSafeVideoPath(filename);
   const thumbnailFolder = path.resolve("thumbnails");
+  const info = await getVideoInfo(filename);
+  const timestamp = thumbnailTimestamp(info.duration);
 
   return new Promise((resolve, reject) => {
     ffmpeg(videoPath)
       .screenshots({
-        timestamps: ["00:00:02"],
+        timestamps: [timestamp],
         filename: `${path.parse(filename).name}.png`,
         folder: thumbnailFolder,
         size: "640x360",
