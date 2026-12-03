@@ -52,6 +52,36 @@ describe("MediaInsightsPanel", () => {
     expect(screen.getByLabelText("Shorts suggestions").textContent).toContain("A strong hook.");
   });
 
+  it("creates a Short from a suggestion when allowed", async () => {
+    fetchMock.mockImplementation((url: string) =>
+      String(url).endsWith("/analysis")
+        ? json(200, { success: true, analysis: { durationSeconds: 90, silences: [], scenes: [] } })
+        : json(200, {
+            success: true,
+            insights: {
+              fillerWordCount: 0,
+              chapters: [],
+              shortCandidates: [
+                { start: 5, end: 40, duration: 35, score: 72, reasons: [], text: "A strong hook." },
+              ],
+            },
+          })
+    );
+    const onCreateShort = vi.fn().mockResolvedValue(undefined);
+    render(
+      <MediaInsightsPanel
+        projectId="p"
+        assetId="a"
+        filename="clip.mp4"
+        onSessionExpired={() => {}}
+        onCreateShort={onCreateShort}
+      />
+    );
+
+    (await screen.findByRole("button", { name: "Create 9:16 Short" })).click();
+    expect(onCreateShort).toHaveBeenCalledWith({ start: 5, duration: 35 });
+  });
+
   it("prompts for subtitles when no transcript exists", async () => {
     fetchMock.mockImplementation((url: string) =>
       String(url).endsWith("/analysis")

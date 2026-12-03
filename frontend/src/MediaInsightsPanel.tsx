@@ -24,6 +24,7 @@ interface MediaInsightsPanelProps {
   assetId: string;
   filename: string;
   onSessionExpired: () => void;
+  onCreateShort?: (range: { start: number; duration: number }) => Promise<void>;
 }
 
 async function getJson(
@@ -44,6 +45,7 @@ export default function MediaInsightsPanel({
   assetId,
   filename,
   onSessionExpired,
+  onCreateShort,
 }: MediaInsightsPanelProps) {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [insights, setInsights] = useState<Insights | null>(null);
@@ -123,7 +125,18 @@ export default function MediaInsightsPanel({
               {insights.shortCandidates.map((short) => (
                 <li key={`h${short.start}`}>
                   {formatTime(short.start)}–{formatTime(short.end)} ({Math.round(short.duration)}s,
-                  score {Math.round(short.score)}): {short.text}
+                  score {Math.round(short.score)}): {short.text}{" "}
+                  {onCreateShort && (
+                    <button
+                      type="button"
+                      className="editor-button"
+                      onClick={() =>
+                        void onCreateShort({ start: short.start, duration: short.duration })
+                      }
+                    >
+                      Create 9:16 Short
+                    </button>
+                  )}
                 </li>
               ))}
             </ol>

@@ -333,6 +333,42 @@ export default function TimelineEditor({
     }
   }
 
+  async function createShort(
+    asset: MediaAsset,
+    range: { start: number; duration: number }
+  ): Promise<void> {
+    try {
+      await applyOperation({ type: "setCanvas", width: 1080, height: 1920, fitMode: "cover" });
+      const track = await ensureTrack("video");
+      const latestTrack =
+        timelineStateRef.current?.timeline.tracks.find((candidate) => candidate.id === track.id) ??
+        track;
+      const start = latestTrack.clips.reduce(
+        (end, clip) => Math.max(end, clip.start + clip.duration),
+        0
+      );
+      await applyOperation({
+        type: "addClip",
+        trackId: track.id,
+        clip: {
+          id: crypto.randomUUID(),
+          type: "video",
+          assetId: asset.id,
+          start,
+          duration: range.duration,
+          sourceStart: range.start,
+          sourceDuration: range.duration,
+          playbackRate: 1,
+          layer: 0,
+          properties: {},
+          keyframes: [],
+        },
+      });
+    } catch {
+      // The operation error is already shown by applyOperation.
+    }
+  }
+
   async function uploadMedia(event: FormEvent<HTMLInputElement>): Promise<void> {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
@@ -732,6 +768,13 @@ export default function TimelineEditor({
                     assets.find((asset) => asset.id === insightsAssetId)?.original_filename ?? ""
                   }
                   onSessionExpired={onSessionExpired}
+                  {...(canEdit &&
+                  assets.find((asset) => asset.id === insightsAssetId)?.mime_type.startsWith("video/")
+                    ? {
+                        onCreateShort: (range: { start: number; duration: number }) =>
+                          createShort(assets.find((asset) => asset.id === insightsAssetId)!, range),
+                      }
+                    : {})}
                 />
               )}
               {canEdit && (
