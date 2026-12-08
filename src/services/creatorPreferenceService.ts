@@ -8,6 +8,7 @@ export interface CreatorPreferences {
   captionFontColor: string;
   captionBackgroundColor: string;
   editingGuidance: string;
+  learnFromEdits: boolean;
 }
 
 const defaultPreferences: CreatorPreferences = {
@@ -17,6 +18,7 @@ const defaultPreferences: CreatorPreferences = {
   captionFontColor: "#ffffff",
   captionBackgroundColor: "#000000",
   editingGuidance: "",
+  learnFromEdits: false,
 };
 
 function objectValue(value: unknown): Record<string, unknown> {
@@ -35,6 +37,7 @@ function validatePreferences(value: unknown): CreatorPreferences {
     "captionFontColor",
     "captionBackgroundColor",
     "editingGuidance",
+    "learnFromEdits",
   ]);
   const unexpected = Object.keys(input).find((key) => !allowed.has(key));
   if (unexpected) {
@@ -92,6 +95,17 @@ function validatePreferences(value: unknown): CreatorPreferences {
     captionFontColor: colorValues.captionFontColor as string,
     captionBackgroundColor: colorValues.captionBackgroundColor as string,
     editingGuidance: editingGuidance.trim(),
+    learnFromEdits: input.learnFromEdits === undefined
+      ? defaultPreferences.learnFromEdits
+      : typeof input.learnFromEdits === "boolean"
+        ? input.learnFromEdits
+        : (() => {
+            throw new HttpError(
+              400,
+              "INVALID_LEARNING_PREFERENCE",
+              "learnFromEdits must be a boolean"
+            );
+          })(),
   };
 }
 

@@ -20,6 +20,7 @@ export interface RenderSettings {
   burnInCaptions?: boolean;
   captionAssetId?: string;
   enhanceAudio?: boolean;
+  quality?: "draft" | "standard" | "high" | "master";
 }
 
 export const AUDIO_ENHANCE_FILTER = "highpass=f=80,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11";
@@ -128,18 +129,40 @@ function durationOf(timeline: EditingTimeline): number {
   return Math.max(duration, 0.1);
 }
 
-function getZoomExpression(
+export function keyframeExpression(
   clip: TimelineClip,
-  frameRate: number
+  property: TimelineClip["keyframes"][number]["property"],
+  fallback: number,
+  variable: string
 ): string | undefined {
-  const keyframes = clip.keyframes.filter((keyframe) => keyframe.property === "scale");
-  if (keyframes.length < 2) return undefined;
+  const keyframes = clip.keyframes.filter((entry) => entry.property === property);
+  if (keyframes.length === 0) return undefined;
+  if (keyframes.length === 1) return numberText(keyframes[0]!.value);
+  let expression = numberText(keyframes[keyframes.length - 1]!.value);
+  for (let index = keyframes.length - 2; index >= 0; index -= 1) {
+    const from = keyframes[index]!;
+    const to = keyframes[index + 1]!;
+    const duration = Math.max(to.time - from.time, 0.001);
+    const segment =
+      `${numberText(from.value)}+(${numberText(to.value - from.value)})*` +
+      `min(max((${variable}-${numberText(from.time)})/${numberText(duration)},0),1)`;
+    expression = `if(lt(${variable}\\,${numberText(to.time)})\\,${segment}\\,${expression})`;
+  }
   const first = keyframes[0]!;
-  const last = keyframes[keyframes.length - 1]!;
-  const duration = Math.max(last.time - first.time, 0.001);
-  const firstFrame = first.time * frameRate;
-  const frameDuration = duration * frameRate;
-  return `${numberText(first.value)}+(${numberText(last.value - first.value)})*min(max((on-${numberText(firstFrame)})/${numberText(frameDuration)},0),1)`;
+  return `if(lt(${variable}\\,${numberText(first.time)})\\,${numberText(first.value)}\\,${expression})`;
+}
+
+export function coverCropFilter(
+  width: number,
+  height: number,
+  faceFocusX = 0.5
+): string {
+  const focusX = Math.min(1, Math.max(0, faceFocusX));
+  return (
+    `scale=${width}:${height}:force_original_aspect_ratio=increase,` +
+    `crop=${width}:${height}:x='min(max((iw-${width})*${numberText(focusX)},0),iw-${width})':` +
+    "y='(ih-oh)/2'"
+  );
 }
 
 function buildVideoFilters(
@@ -176,22 +199,26 @@ function buildVideoFilters(
       `crop=iw*${numberText(crop.width)}:ih*${numberText(crop.height)}:iw*${numberText(crop.x)}:ih*${numberText(crop.y)}`
     );
   }
-  const rotation = typeof properties.rotation === "number" ? properties.rotation : 0;
-  if (rotation !== 0) {
-    pushFilter(`rotate=${numberText(rotation * Math.PI / 180)}:ow=rotw(iw):oh=roth(ih):c=black`);
+  const rotation =
+    keyframeExpression(clip, "rotation", 0, "t") ??
+    (typeof properties.rotation === "number"
+      ? numberText(properties.rotation)
+      : "0");
+  if (rotation !== "0" || clip.keyframes.some((keyframe) => keyframe.property === "rotation")) {
+    pushFilter(`rotate='PI*(${rotation})/180':ow=rotw(iw):oh=roth(ih):c=black`);
   }
 
   const width = typeof properties.width === "number" ? Math.round(properties.width) : outputWidth;
   const height = typeof properties.height === "number" ? Math.round(properties.height) : outputHeight;
-  const zoom = getZoomExpression(clip, frameRate);
+  const zoom = keyframeExpression(clip, "scale", 1, `on/${frameRate}`);
   if (zoom) {
     pushFilter(
       `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,zoompan=z='${zoom}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s=${width}x${height}:fps=${frameRate}`
     );
   } else if (properties.fit === "cover") {
-    pushFilter(
-      `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`
-    );
+    const focusX =
+      typeof properties.faceFocusX === "number" ? properties.faceFocusX : 0.5;
+    pushFilter(coverCropFilter(width, height, focusX));
   } else {
     pushFilter(
       `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2`
@@ -213,8 +240,10 @@ function buildVideoFilters(
   }
   const effectFilter = videoEffectFilter(properties.effect);
   if (effectFilter) pushFilter(effectFilter);
-  if (typeof properties.opacity === "number" && properties.opacity < 1) {
-    pushFilter(`colorchannelmixer=aa=${numberText(properties.opacity)}`);
+  const opacity = keyframeExpression(clip, "opacity", 1, "t") ??
+    (typeof properties.opacity === "number" ? numberText(properties.opacity) : undefined);
+  if (opacity && opacity !== "1") {
+    pushFilter(`colorchannelmixer=aa='${opacity}'`);
   }
   const fadeIn =
     typeof properties.fadeIn === "number"
@@ -258,7 +287,10 @@ function buildAudioFilters(
     );
   }
   const volume = typeof clip.properties.volume === "number" ? clip.properties.volume : 1;
-  chain.push(`volume=${numberText(track.muted ? 0 : volume)}`);
+  const animatedVolume = keyframeExpression(clip, "volume", volume, "t");
+  chain.push(
+    `volume='${track.muted ? "0" : animatedVolume ?? numberText(volume)}':eval=frame`
+  );
   const fadeIn =
     typeof clip.properties.fadeIn === "number"
       ? clip.properties.fadeIn
@@ -308,7 +340,32 @@ function drawTextFilter(
       : "";
   const output = `tx${outputIndex}`;
   const enable = `between(t,${numberText(clip.start)},${numberText(clip.start + clip.duration)})`;
-  return `[${outputLabel}]drawtext=fontfile='${escapeFilterPath(fontFile)}':textfile='${escapeFilterPath(textFile)}':fontcolor=${color}:fontsize=${size}:x='${x}':y='${y}':enable='${enable}'${box}[${output}]`;
+  const animatedX = keyframeExpression(
+    clip,
+    "x",
+    typeof properties.x === "number" ? properties.x : 0,
+    `t-${numberText(clip.start)}`
+  ) ?? x;
+  const animatedY = keyframeExpression(
+    clip,
+    "y",
+    typeof properties.y === "number" ? properties.y : 0,
+    `t-${numberText(clip.start)}`
+  ) ?? y;
+  const scale = keyframeExpression(
+    clip,
+    "scale",
+    1,
+    `t-${numberText(clip.start)}`
+  );
+  const animatedSize = scale ? `${size}*(${scale})` : String(size);
+  const opacity = keyframeExpression(
+    clip,
+    "opacity",
+    1,
+    `t-${numberText(clip.start)}`
+  );
+  return `[${outputLabel}]drawtext=fontfile='${escapeFilterPath(fontFile)}':textfile='${escapeFilterPath(textFile)}':fontcolor=${color}:fontsize='${animatedSize}':x='${animatedX}':y='${animatedY}':alpha='${opacity ?? "1"}':enable='${enable}'${box}[${output}]`;
 }
 
 export async function findFontFile(): Promise<string> {
@@ -496,6 +553,14 @@ export async function renderTimeline(
     await fs.writeFile(captionFile, buildSrt(captionSegments), { encoding: "utf8", flag: "wx" });
     textFiles.push(captionFile);
   }
+  const quality = settings.quality ?? "standard";
+  const profile = quality === "draft"
+    ? { preset: "veryfast", crf: "28", audio: "160k" }
+    : quality === "standard"
+      ? { preset: "medium", crf: "20", audio: "192k" }
+      : quality === "master"
+        ? { preset: "slow", crf: "16", audio: "320k" }
+        : { preset: "medium", crf: "18", audio: "256k" };
   const args: string[] = [
     "-hide_banner",
     "-loglevel",
@@ -555,10 +620,20 @@ export async function renderTimeline(
     );
     filters.push(...built.filters);
     const output = `composite${visualIndex}`;
-    const x = typeof clip.properties.x === "number" ? numberText(clip.properties.x) : "0";
-    const y = typeof clip.properties.y === "number" ? numberText(clip.properties.y) : "0";
+    const x = keyframeExpression(
+      clip,
+      "x",
+      typeof clip.properties.x === "number" ? clip.properties.x : 0,
+      `t-${numberText(clip.start)}`
+    ) ?? (typeof clip.properties.x === "number" ? numberText(clip.properties.x) : "0");
+    const y = keyframeExpression(
+      clip,
+      "y",
+      typeof clip.properties.y === "number" ? clip.properties.y : 0,
+      `t-${numberText(clip.start)}`
+    ) ?? (typeof clip.properties.y === "number" ? numberText(clip.properties.y) : "0");
     filters.push(
-      `[${currentVideo}][${built.outputLabel}]overlay=x=${x}:y=${y}:eof_action=pass:repeatlast=0:shortest=0:enable='between(t,${numberText(clip.start)},${numberText(clip.start + clip.duration)})'[${output}]`
+      `[${currentVideo}][${built.outputLabel}]overlay=x='${x}':y='${y}':eof_action=pass:repeatlast=0:shortest=0:enable='between(t,${numberText(clip.start)},${numberText(clip.start + clip.duration)})'[${output}]`
     );
     currentVideo = output;
     visualIndex += 1;
@@ -621,9 +696,9 @@ export async function renderTimeline(
       "-c:v",
       "libx264",
       "-preset",
-      settings.mode === "preview" ? "ultrafast" : "veryfast",
+      settings.mode === "preview" ? "ultrafast" : profile.preset,
       "-crf",
-      settings.mode === "preview" ? "30" : "23",
+      settings.mode === "preview" ? "30" : profile.crf,
       "-pix_fmt",
       "yuv420p"
     );
@@ -631,7 +706,8 @@ export async function renderTimeline(
   if (audioOnly) {
     args.push("-vn", "-c:a", "libmp3lame", "-q:a", "2");
   } else if (audioLabels.length > 0) {
-    args.push("-c:a", "aac", "-b:a", settings.mode === "preview" ? "96k" : "192k");
+    const audioBitrate = settings.mode === "preview" ? "96k" : profile.audio;
+    args.push("-c:a", "aac", "-b:a", audioBitrate);
   }
   if (!audioOnly) args.push("-movflags", "+faststart");
   args.push("-progress", "pipe:1", "-nostats", tempPath);

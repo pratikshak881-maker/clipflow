@@ -81,11 +81,12 @@ function renderSettings(bodyValue: unknown): {
   burnInCaptions?: boolean;
   captionAssetId?: string;
   enhanceAudio?: boolean;
+  quality?: "draft" | "standard" | "high" | "master";
 } {
   if (bodyValue === undefined) return {};
   const body = requestObject(bodyValue);
   const unexpected = Object.keys(body).find(
-    (key) => !["width", "height", "format", "burnInCaptions", "captionAssetId", "enhanceAudio"].includes(key)
+    (key) => !["width", "height", "format", "burnInCaptions", "captionAssetId", "enhanceAudio", "quality"].includes(key)
   );
   if (unexpected) {
     throw new HttpError(400, "INVALID_RENDER_SETTINGS", `Unsupported setting '${unexpected}'`);
@@ -97,7 +98,18 @@ function renderSettings(bodyValue: unknown): {
     burnInCaptions?: boolean;
     captionAssetId?: string;
     enhanceAudio?: boolean;
+    quality?: "draft" | "standard" | "high" | "master";
   } = {};
+  if (body.quality !== undefined) {
+    if (!["draft", "standard", "high", "master"].includes(String(body.quality))) {
+      throw new HttpError(
+        400,
+        "INVALID_RENDER_QUALITY",
+        "quality must be draft, standard, high, or master"
+      );
+    }
+    output.quality = body.quality as "draft" | "standard" | "high" | "master";
+  }
   if (body.enhanceAudio !== undefined) {
     if (typeof body.enhanceAudio !== "boolean") {
       throw new HttpError(400, "INVALID_RENDER_SETTINGS", "enhanceAudio must be a boolean");

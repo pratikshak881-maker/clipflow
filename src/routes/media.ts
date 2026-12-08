@@ -18,12 +18,24 @@ import {
   isUuid,
   requireProjectPermission,
 } from "../services/authorizationService.js";
-import { transcribeProjectMedia } from "../services/transcriptionService.js";
+import { listProjectCaptions, transcribeProjectMedia } from "../services/transcriptionService.js";
 import { analyzeProjectMedia, getProjectTranscriptInsights } from "../services/mediaAnalysisService.js";
 import { searchProjectTranscripts } from "../services/searchService.js";
-import { generateScriptVideo, SCRIPT_STYLES } from "../services/scriptVideoService.js";
+import {
+  generateScriptVideo,
+  SCRIPT_STYLES,
+  SCRIPT_VOICES,
+} from "../services/scriptVideoService.js";
 import { PLATFORM_PRESETS, type PlatformPreset } from "../services/transcriptInsights.js";
 import { logger } from "../utils/logger.js";
+import { env } from "../config/env.js";
+import { detectProjectFaceFocus } from "../services/faceReframeService.js";
+import { buildVisualSemantics } from "../services/visualSemanticService.js";
+import {
+  analyzeStyleReference,
+  listStyleReferences,
+  matchMemeTemplates,
+} from "../services/styleReferenceService.js";
 
 const router = express.Router();
 const uploadFolder = path.resolve("uploads");
@@ -87,6 +99,32 @@ const scriptVideoLimiter = rateLimit({
   message: {
     success: false,
     message: "Script-to-video limit reached. Please try again later.",
+  },
+});
+
+const faceReframeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  store: new PostgresRateLimitStore("face-reframe"),
+  passOnStoreError: true,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Face reframing limit reached. Please try again later.",
+  },
+});
+
+const visualSemanticsLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 3,
+  store: new PostgresRateLimitStore("visual-semantics"),
+  passOnStoreError: true,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Visual analysis limit reached. Please try again later.",
   },
 });
 
@@ -273,6 +311,23 @@ router.post(
   }
 );
 
+router.get("/projects/:projectId/captions", async (req, res, next) => {
+  try {
+    const user = req.authUser;
+    if (!user) {
+      throw new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue");
+    }
+    const { projectId } = req.params;
+    if (!isUuid(projectId)) {
+      throw new HttpError(400, "INVALID_PROJECT_ID", "Project ID must be a valid UUID");
+    }
+    const captions = await listProjectCaptions(user.id, projectId);
+    res.json({ success: true, captions });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get("/projects/:projectId/search", async (req, res, next) => {
   try {
     const user = req.authUser;
@@ -295,6 +350,11 @@ router.get("/script-video/styles", (_req, res) => {
   res.json({
     success: true,
     styles: Object.entries(SCRIPT_STYLES).map(([id, style]) => ({ id, name: style.name })),
+    generation: {
+      enabled: env.mediaGeneration.enabled,
+      voices: SCRIPT_VOICES,
+      defaultVoice: env.mediaGeneration.defaultVoice,
+    },
   });
 });
 
@@ -312,12 +372,145 @@ router.post("/projects/:projectId/script-to-video", scriptVideoLimiter, async (r
     if (typeof body !== "object" || body === null || Array.isArray(body)) {
       throw new HttpError(400, "INVALID_BODY", "Request body must be a JSON object");
     }
-    const asset = await generateScriptVideo(user.id, projectId, body.script, body.style);
+    const asset = await generateScriptVideo(
+      user.id,
+      projectId,
+      body.script,
+      body.style,
+      body.generation
+    );
     res.status(201).json({ success: true, asset });
   } catch (error) {
     next(error);
   }
 });
+
+router.post("/projects/:projectId/media/:assetId/face-focus", faceReframeLimiter, async (req, res, next) => {
+  try {
+    const user = req.authUser;
+    if (!user) {
+      throw new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue");
+    }
+    if (!isUuid(req.params.projectId) || !isUuid(req.params.assetId)) {
+      throw new HttpError(400, "INVALID_MEDIA_ID", "Project and asset IDs must be valid UUIDs");
+    }
+    const body = req.body ?? {};
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      throw new HttpError(400, "INVALID_BODY", "Request body must be a JSON object");
+    }
+    const result = await detectProjectFaceFocus(
+      user.id,
+      req.params.projectId,
+      req.params.assetId,
+      (body as Record<string, unknown>).start
+    );
+    res.json({ success: true, ...result });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post(
+  "/projects/:projectId/media/:assetId/visual-index",
+  visualSemanticsLimiter,
+  async (req, res, next) => {
+    try {
+      const user = req.authUser;
+      if (!user) {
+        throw new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue");
+      }
+      if (!isUuid(req.params.projectId) || !isUuid(req.params.assetId)) {
+        throw new HttpError(
+          400,
+          "INVALID_MEDIA_ID",
+          "Project and asset IDs must be valid UUIDs"
+        );
+      }
+      const segments = await buildVisualSemantics(
+        user.id,
+        req.params.projectId,
+        req.params.assetId
+      );
+      res.status(201).json({
+        success: true,
+        segments: segments.map(({ embedding: _embedding, ...segment }) => segment),
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+router.post(
+  "/projects/:projectId/media/:assetId/style-reference",
+  visualSemanticsLimiter,
+  async (req, res, next) => {
+    try {
+      const user = req.authUser;
+      if (!user) {
+        throw new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue");
+      }
+      if (!isUuid(req.params.projectId) || !isUuid(req.params.assetId)) {
+        throw new HttpError(
+          400,
+          "INVALID_MEDIA_ID",
+          "Project and asset IDs must be valid UUIDs"
+        );
+      }
+      const reference = await analyzeStyleReference(
+        user.id,
+        req.params.projectId,
+        req.params.assetId
+      );
+      res.status(201).json({ success: true, reference });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+router.get("/projects/:projectId/style-references", async (req, res, next) => {
+  try {
+    const user = req.authUser;
+    if (!user) {
+      throw new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue");
+    }
+    if (!isUuid(req.params.projectId)) {
+      throw new HttpError(400, "INVALID_PROJECT_ID", "Project ID must be a valid UUID");
+    }
+    const references = await listStyleReferences(user.id, req.params.projectId);
+    res.json({ success: true, references });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get(
+  "/projects/:projectId/media/:assetId/meme-templates",
+  async (req, res, next) => {
+    try {
+      const user = req.authUser;
+      if (!user) {
+        throw new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue");
+      }
+      if (!isUuid(req.params.projectId) || !isUuid(req.params.assetId)) {
+        throw new HttpError(
+          400,
+          "INVALID_MEDIA_ID",
+          "Project and asset IDs must be valid UUIDs"
+        );
+      }
+      const templates = await matchMemeTemplates(
+        user.id,
+        req.params.projectId,
+        req.params.assetId
+      );
+      res.json({ success: true, templates });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
 
 router.get("/projects/:projectId/media/:assetId/analysis", async (req, res, next) => {
   try {

@@ -10,7 +10,7 @@ import type {
   SpeechTranscriber,
   TranscriptionServiceDependencies,
 } from "./transcriptionService.js";
-import { transcribeProjectMedia } from "./transcriptionService.js";
+import { listProjectCaptions, transcribeProjectMedia } from "./transcriptionService.js";
 
 const userId = "test-user";
 const projectId = "test-project";
@@ -213,4 +213,39 @@ test("database failures are propagated and temporary audio is cleaned", async ()
   );
   const after = await transcriptionTempDirectories();
   assert.deepEqual([...after].filter((entry) => !before.has(entry)), []);
+});
+
+test("saved captions are listed with read permission and malformed rows are skipped", async () => {
+  const rows = [
+    {
+      id: "c1",
+      project_id: projectId,
+      media_asset_id: assetId,
+      content: { ...transcript },
+      created_at: new Date("2026-01-02T03:04:05.000Z"),
+    },
+    {
+      id: "c2",
+      project_id: projectId,
+      media_asset_id: "other-asset",
+      content: { text: "broken" },
+      created_at: new Date("2026-01-02T03:04:05.000Z"),
+    },
+  ];
+  let queried: unknown[] = [];
+  const captions = await listProjectCaptions(userId, projectId, {
+    authorizeProjectScope: async (_user, _project, permission) => {
+      assert.equal(permission, "read");
+      return { workspaceId: "test-workspace", role: "viewer" };
+    },
+    query: async (_sql, params) => {
+      queried = params;
+      return { rows };
+    },
+  });
+  assert.deepEqual(queried, ["test-workspace", projectId]);
+  assert.equal(captions.length, 1);
+  assert.equal(captions[0]?.mediaAssetId, assetId);
+  assert.equal(captions[0]?.segments.length, 1);
+  assert.equal(captions[0]?.createdAt, "2026-01-02T03:04:05.000Z");
 });

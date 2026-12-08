@@ -224,6 +224,31 @@ export function applyTimelineOperation(
       });
       break;
     }
+    case "updateTrack": {
+      const track = findTrack(timeline, requiredString(operation, "trackId"));
+      const changes = operationObject(operation.changes);
+      const allowed = new Set(["name", "muted", "hidden"]);
+      const unexpected = Object.keys(changes).find((key) => !allowed.has(key));
+      if (unexpected) {
+        throw new HttpError(400, "INVALID_TRACK_UPDATE", `Unsupported track field '${unexpected}'`);
+      }
+      if (changes.name !== undefined) {
+        track.name = requiredString(changes, "name", 100);
+      }
+      if (changes.muted !== undefined) {
+        if (typeof changes.muted !== "boolean") {
+          throw new HttpError(400, "INVALID_TRACK_UPDATE", "Track muted must be boolean");
+        }
+        track.muted = changes.muted;
+      }
+      if (changes.hidden !== undefined) {
+        if (typeof changes.hidden !== "boolean") {
+          throw new HttpError(400, "INVALID_TRACK_UPDATE", "Track hidden must be boolean");
+        }
+        track.hidden = changes.hidden;
+      }
+      break;
+    }
     case "addClip": {
       const track = findTrack(timeline, requiredString(operation, "trackId"));
       const clip = addClipDefaults(operation.clip);
@@ -245,6 +270,29 @@ export function applyTimelineOperation(
     case "removeClip": {
       const { track, clip } = findClip(timeline, requiredString(operation, "clipId"));
       track.clips = track.clips.filter((candidate) => candidate.id !== clip.id);
+      break;
+    }
+    case "duplicateClip": {
+      const { track, clip } = findClip(timeline, requiredString(operation, "clipId"));
+      const duplicate = addClipDefaults({
+        ...clip,
+        id: randomUUID(),
+        start: clip.start + clip.duration,
+        properties: structuredClone(clip.properties),
+        keyframes: structuredClone(clip.keyframes),
+      });
+      track.clips.push(duplicate);
+      break;
+    }
+    case "rippleDelete": {
+      const { track, clip } = findClip(timeline, requiredString(operation, "clipId"));
+      const removedStart = clip.start;
+      const removedDuration = clip.duration;
+      const removedEnd = removedStart + removedDuration;
+      track.clips = track.clips.filter((candidate) => candidate.id !== clip.id);
+      for (const later of track.clips) {
+        if (later.start >= removedEnd) later.start = Math.max(removedStart, later.start - removedDuration);
+      }
       break;
     }
     case "trim": {
@@ -578,6 +626,36 @@ export function applyTimelineOperation(
       keyframes.push(
         { property: "scale", time: 0, value: startScale },
         { property: "scale", time: duration, value: endScale }
+      );
+      const updated = addClipDefaults({ ...clip, keyframes });
+      track.clips = track.clips.map((candidate) =>
+        candidate.id === clip.id ? updated : candidate
+      );
+      break;
+    }
+    case "animate": {
+      const { track, clip } = findClip(timeline, requiredString(operation, "clipId"));
+      const property = operation.property;
+      if (
+        !["x", "y", "scale", "opacity", "rotation", "volume"].includes(String(property))
+      ) {
+        throw new HttpError(400, "INVALID_ANIMATION", "Animation property is not supported");
+      }
+      const from = finiteNumber(operation, "from", -10000, 10000)!;
+      const to = finiteNumber(operation, "to", -10000, 10000)!;
+      const duration = finiteNumber(
+        operation,
+        "duration",
+        0.001,
+        clip.duration,
+        true
+      ) ?? clip.duration;
+      const keyframes = clip.keyframes.filter(
+        (keyframe) => keyframe.property !== property
+      );
+      keyframes.push(
+        { property: property as TimelineClip["keyframes"][number]["property"], time: 0, value: from },
+        { property: property as TimelineClip["keyframes"][number]["property"], time: duration, value: to }
       );
       const updated = addClipDefaults({ ...clip, keyframes });
       track.clips = track.clips.map((candidate) =>

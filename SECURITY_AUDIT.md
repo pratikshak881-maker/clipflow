@@ -90,6 +90,7 @@ Legacy video-processing jobs still have no cancel/retry endpoints. Render export
 ## Remaining limitations
 
 - Invitation delivery is manual; there is no configured email sender. Invite acceptance requires an authenticated user whose email matches the invite.
+- Platform admin access is a separate `users.is_admin` flag assigned only through database administration. Admin APIs re-check this flag; workspace owners cannot self-promote. Admin actions cannot suspend another platform administrator.
 - Workspace/project access is covered by database-backed tests, but a full 20-case authorization matrix, adversarial concurrency testing, and independent penetration testing have not been completed.
 - The AI API is present, but a provider/model must be configured before requests can be queued. Provider prompts include project/timeline metadata; video/audio semantic analysis is not implemented.
 - Legacy video-job cancellation/retry endpoints do not exist. Render-job cancellation/retry are implemented separately.

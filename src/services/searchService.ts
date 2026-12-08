@@ -1,6 +1,8 @@
 import { pool } from "../config/database.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { getAuthorizedProjectScope } from "./authorizationService.js";
+import { cosineSimilarity, embedSearchQuery } from "./visualSemanticService.js";
+import { logger } from "../utils/logger.js";
 
 export interface SearchSegment {
   start: number;
@@ -15,6 +17,7 @@ export interface SearchHit extends SearchSegment {
 export interface ProjectSearchHit extends SearchHit {
   assetId: string;
   filename: string;
+  source: "transcript" | "visual";
 }
 
 const STOP_WORDS = new Set([
@@ -123,7 +126,53 @@ export async function searchProjectTranscripts(
   const hits: ProjectSearchHit[] = [];
   for (const row of result.rows) {
     for (const hit of rankSegments(validSegments(row.content?.segments), trimmed, limit)) {
-      hits.push({ ...hit, assetId: row.media_asset_id, filename: row.original_filename });
+      hits.push({
+        ...hit,
+        assetId: row.media_asset_id,
+        filename: row.original_filename,
+        source: "transcript",
+      });
+    }
+  }
+  let queryEmbedding: number[] | null = null;
+  try {
+    queryEmbedding = await embedSearchQuery(trimmed);
+  } catch (error) {
+    logger.warn("semantic_search_fallback", {
+      projectId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  if (queryEmbedding) {
+    const semanticRows = await pool.query<{
+      media_asset_id: string;
+      original_filename: string;
+      start_seconds: number | string;
+      end_seconds: number | string;
+      content: string;
+      embedding: number[];
+    }>(
+      `SELECT s.media_asset_id, m.original_filename, s.start_seconds,
+              s.end_seconds, s.content, s.embedding
+       FROM media_semantic_segments s
+       JOIN media_assets m ON m.id = s.media_asset_id
+       WHERE s.workspace_id = $1 AND s.project_id = $2
+       ORDER BY s.start_seconds
+       LIMIT 500`,
+      [scope.workspaceId, projectId]
+    );
+    for (const row of semanticRows.rows) {
+      const score = cosineSimilarity(queryEmbedding, row.embedding);
+      if (score <= 0.2) continue;
+      hits.push({
+        start: Number(row.start_seconds),
+        end: Number(row.end_seconds),
+        text: row.content,
+        score: Math.round(score * 1000) / 1000,
+        assetId: row.media_asset_id,
+        filename: row.original_filename,
+        source: "visual",
+      });
     }
   }
   return hits.sort((a, b) => b.score - a.score).slice(0, limit);

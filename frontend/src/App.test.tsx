@@ -27,7 +27,7 @@ describe("App authentication", () => {
   });
 
   async function skipIntro(user: ReturnType<typeof userEvent.setup>) {
-    await user.click(await screen.findByRole("button", { name: "Skip intro" }));
+    await user.click(await screen.findByRole("button", { name: /Enter CLIPFLOW/ }));
   }
 
   it("shows the sign-in form without an expiry alert when there is no session", async () => {
@@ -93,7 +93,7 @@ describe("CinematicIntro", () => {
     vi.stubGlobal("fetch", vi.fn(() => jsonResponse(401, { success: false })));
     render(<App />);
 
-    expect(screen.getByText("Skip intro")).toBeTruthy();
+    expect(screen.getByText(/Enter CLIPFLOW/)).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Sign in" })).toBeNull();
   });
 
@@ -102,19 +102,19 @@ describe("CinematicIntro", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(await screen.findByRole("button", { name: "Skip intro" }));
+    await user.click(await screen.findByRole("button", { name: /Enter CLIPFLOW/ }));
 
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
   });
 
-  it("finishes 32s after mount even when the parent re-renders mid-intro", () => {
+  it("finishes after 26s even when the parent re-renders mid-intro", () => {
     vi.useFakeTimers();
     try {
       const onFinish = vi.fn();
       const { rerender } = render(<CinematicIntro onFinish={() => onFinish()} />);
       vi.advanceTimersByTime(20000);
       rerender(<CinematicIntro onFinish={() => onFinish()} />);
-      vi.advanceTimersByTime(11999);
+      vi.advanceTimersByTime(5999);
       expect(onFinish).not.toHaveBeenCalled();
       vi.advanceTimersByTime(2);
       expect(onFinish).toHaveBeenCalledTimes(1);

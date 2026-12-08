@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { rankSegments, stem, tokenize } from "./searchService.js";
+import { cosineSimilarity } from "./visualSemanticService.js";
 
 const segments = [
   { start: 0, end: 4, text: "Welcome to the channel, today we talk about video editing." },
@@ -25,4 +26,11 @@ test("rankSegments returns nothing for empty, stop-word or unmatched queries", (
   assert.deepEqual(rankSegments(segments, "the of"), []);
   assert.deepEqual(rankSegments(segments, "quantum physics"), []);
   assert.equal(rankSegments(segments, "camera pricing", 1).length, 1);
+});
+
+test("cosine similarity ranks matching embedding vectors", () => {
+  assert.equal(cosineSimilarity([1, 0], [1, 0]), 1);
+  assert.equal(cosineSimilarity([1, 0], [0, 1]), 0);
+  assert.ok(cosineSimilarity([1, 1], [1, 0.8]) > 0.99);
+  assert.equal(cosineSimilarity([1], [1, 2]), 0);
 });

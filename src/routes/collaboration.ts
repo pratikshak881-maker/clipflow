@@ -1,4 +1,5 @@
 import express from "express";
+import { randomUUID } from "node:crypto";
 import { authenticate } from "../middleware/authenticate.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { isUuid } from "../services/authorizationService.js";
@@ -22,6 +23,30 @@ import {
 
 const router = express.Router();
 router.use(authenticate);
+
+interface PresenceClient {
+  userId: string;
+  displayName: string;
+  lastSeenAt: number;
+}
+
+const presenceClients = new Map<string, Map<string, PresenceClient>>();
+const activeEventStreams = new Set<express.Response>();
+
+export function closeProjectEventStreams(): void {
+  for (const response of activeEventStreams) response.end();
+  activeEventStreams.clear();
+}
+
+function projectPresence(projectId: string) {
+  const clients = presenceClients.get(projectId);
+  if (!clients) return [];
+  const now = Date.now();
+  const active = [...clients.values()]
+    .filter((client) => now - client.lastSeenAt < 15_000)
+    .map(({ userId, displayName }) => ({ userId, displayName }));
+  return [...new Map(active.map((person) => [person.userId, person])).values()];
+}
 
 function requireUserId(req: express.Request): string {
   if (!req.authUser) {
@@ -103,6 +128,78 @@ router.get("/projects/:projectId/live", async (req, res, next) => {
       requireUuid(req.params.projectId, "project ID")
     );
     res.json({ success: true, ...live });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/projects/:projectId/events", async (req, res, next) => {
+  const projectId = req.params.projectId ?? "";
+  const user = req.authUser;
+  if (!user) {
+    next(new HttpError(401, "AUTHENTICATION_REQUIRED", "Sign in to continue"));
+    return;
+  }
+  if (!isUuid(projectId)) {
+    next(new HttpError(400, "INVALID_PROJECT_ID", "Project ID is invalid"));
+    return;
+  }
+  try {
+    const initial = await getProjectLiveState(user.id, projectId);
+    const clientId = randomUUID();
+    const clients = presenceClients.get(projectId) ?? new Map();
+    clients.set(clientId, {
+      userId: user.id,
+      displayName: user.displayName || user.email.split("@")[0]!,
+      lastSeenAt: Date.now(),
+    });
+    presenceClients.set(projectId, clients);
+
+    res.status(200);
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders();
+    activeEventStreams.add(res);
+    let revision = initial.revision;
+    let commentCount = initial.commentCount;
+    let running = false;
+    const send = async () => {
+      if (running || res.writableEnded) return;
+      running = true;
+      try {
+        clients.get(clientId)!.lastSeenAt = Date.now();
+        const live = await getProjectLiveState(user.id, projectId);
+        revision = live.revision;
+        commentCount = live.commentCount;
+        res.write(
+          `event: state\ndata: ${JSON.stringify({
+            revision,
+            commentCount,
+            presence: projectPresence(projectId),
+          })}\n\n`
+        );
+      } catch (error) {
+        res.write(
+          `event: error\ndata: ${JSON.stringify({
+            message: error instanceof Error ? error.message : "Live updates stopped",
+          })}\n\n`
+        );
+      } finally {
+        running = false;
+      }
+    };
+    await send();
+    const interval = setInterval(() => {
+      void send();
+    }, 1000);
+    req.on("close", () => {
+      clearInterval(interval);
+      activeEventStreams.delete(res);
+      clients.delete(clientId);
+      if (clients.size === 0) presenceClients.delete(projectId);
+    });
   } catch (error) {
     next(error);
   }

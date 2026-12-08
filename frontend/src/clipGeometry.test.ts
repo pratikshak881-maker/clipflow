@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { moveClip, pixelsToSeconds, trimClipEnd, trimClipStart } from "./clipGeometry";
+import {
+  moveClip,
+  pixelsToSeconds,
+  snapClipStart,
+  trimClipEnd,
+  trimClipStart,
+} from "./clipGeometry";
 
 const video = { type: "video" as const, start: 10, duration: 5, sourceStart: 2, playbackRate: 1 };
 
@@ -64,5 +70,11 @@ describe("clipGeometry", () => {
   it("converts pixels to seconds safely", () => {
     expect(pixelsToSeconds(100, 400, 40)).toBe(10);
     expect(pixelsToSeconds(100, 0, 40)).toBe(0);
+  });
+
+  it("snaps the nearest moved or ending edge to a timeline boundary", () => {
+    const moved = moveClip(video, -0.12);
+    expect(snapClipStart(moved, [9.9, 14.9], 0.2).start).toBe(9.9);
+    expect(snapClipStart(moved, [20], 0.2)).toEqual(moved);
   });
 });

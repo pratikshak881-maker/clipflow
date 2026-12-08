@@ -1,9 +1,105 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
-import { buildSrt, videoEffectFilter } from "./renderEngine.js";
+import {
+  buildSrt,
+  coverCropFilter,
+  keyframeExpression,
+  renderTimeline,
+  videoEffectFilter,
+} from "./renderEngine.js";
+import type { TimelineClip } from "./timelineValidator.js";
 
 const ffmpegAvailable = spawnSync("ffmpeg", ["-version"]).status === 0;
+
+test("face-aware cover crop positions vertical crops and clamps the focus", () => {
+  assert.match(coverCropFilter(1080, 1920, 0.75), /\(iw-1080\)\*0.75/);
+  assert.match(coverCropFilter(1080, 1920, 5), /\(iw-1080\)\*1/);
+  assert.match(coverCropFilter(1080, 1920, -1), /\(iw-1080\)\*0/);
+});
+
+test("keyframe expressions interpolate multiple segments", () => {
+  const clip: TimelineClip = {
+    id: "00000000-0000-4000-8000-000000000001",
+    type: "text",
+    text: "Title",
+    start: 0,
+    duration: 2,
+    sourceStart: 0,
+    sourceDuration: 2,
+    playbackRate: 1,
+    layer: 0,
+    properties: {},
+    keyframes: [
+      { property: "x" as const, time: 0, value: -200 },
+      { property: "x" as const, time: 0.5, value: 40 },
+      { property: "x" as const, time: 2, value: 80 },
+    ],
+  };
+  const expression = keyframeExpression(clip, "x", 0, "t");
+  assert.ok(expression);
+  assert.match(expression, /if\(lt\(t\\,2/);
+  assert.match(expression, /-200\+\(240\)/);
+});
+
+test(
+  "animated text keyframes render with ffmpeg",
+  { skip: !ffmpegAvailable },
+  async () => {
+    const output = `${randomUUID()}.mp4`;
+    try {
+      const result = await renderTimeline(
+        {
+          schemaVersion: 1,
+          width: 320,
+          height: 180,
+          frameRate: 15,
+          tracks: [{
+            id: randomUUID(),
+            type: "overlay",
+            name: "Titles",
+            order: 0,
+            clips: [{
+              id: randomUUID(),
+              type: "text",
+              text: "Animated title",
+              start: 0,
+              duration: 1,
+              sourceStart: 0,
+              sourceDuration: 1,
+              playbackRate: 1,
+              layer: 0,
+              properties: {
+                fontSize: 30,
+                fontColor: "#ffffff",
+              },
+              keyframes: [
+                { property: "x", time: 0, value: -100 },
+                { property: "x", time: 0.5, value: 40 },
+                { property: "opacity", time: 0, value: 0 },
+                { property: "opacity", time: 0.5, value: 1 },
+                { property: "scale", time: 0, value: 0.5 },
+                { property: "scale", time: 0.5, value: 1 },
+              ],
+            }],
+          }],
+        },
+        new Map(),
+        output,
+        { mode: "preview", format: "mp4" },
+        new AbortController().signal,
+        () => {}
+      );
+      assert.equal(result.mimeType, "video/mp4");
+      assert.ok(result.sizeBytes > 0);
+    } finally {
+      await rm(path.resolve("outputs", output), { force: true });
+    }
+  }
+);
 
 test(
   "every colour-grade effect is accepted by ffmpeg",

@@ -1,5 +1,47 @@
 # CLIPFLOW operations guide
 
+## Deploy on a free VM (step by step)
+
+Works on any Ubuntu 22.04/24.04 VM: Google Compute Engine `e2-micro` (always-free in `us-west1`, `us-central1`, `us-east1`; confirm on Google's pricing page), Oracle Cloud Always Free, or any paid VPS. 1 GB RAM is enough to run, but renders will be slow; 4 GB or more is comfortable.
+
+1. **Create the VM.** Ubuntu LTS, at least a 30 GB disk, and allow HTTP and HTTPS traffic. On Google Cloud: Compute Engine, Create instance, tick "Allow HTTP traffic" and "Allow HTTPS traffic".
+2. **Reserve a static IP** and attach it to the VM (Google Cloud: VPC network, IP addresses, Reserve external static address). Otherwise the IP changes on restart.
+3. **Point a domain at it.** Add an `A` record for `clipflow.example.com` to the static IP. A free subdomain from DuckDNS also works. HTTPS needs a real hostname, and login cookies require HTTPS.
+4. **Connect over SSH, fetch the code and run the setup script:**
+   ```bash
+   git clone https://github.com/pratikshak881-maker/clipflow.git
+   cd clipflow
+   bash deploy/setup-vm.sh      # swap, Docker, firewall, nightly backup cron
+   ```
+   Log out and back in once so the `docker` group applies.
+5. **Create `.env`** (copy `.env.example`) and set at least:
+   ```
+   POSTGRES_PASSWORD=<long URL-safe password>
+   DOMAIN=clipflow.example.com
+   CORS_ORIGINS=https://clipflow.example.com
+   APP_BASE_URL=https://clipflow.example.com
+   GROQ_API_KEY=...            # editing assistant and transcription
+   OPENAI_API_KEY=...          # optional: AI visuals, narration, face reframing
+   SMTP_HOST/SMTP_USER/SMTP_PASS/SMTP_FROM   # optional: password-reset and invitation emails
+   ```
+6. **Start it:**
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
+   ```
+   The first build takes several minutes on a small VM. Migrations run automatically. Caddy fetches the HTTPS certificate on the first request once DNS resolves.
+7. **Check it:** open `https://clipflow.example.com`, create an account, and visit `https://clipflow.example.com/ready`.
+8. **Make yourself administrator** (once, after registering):
+   ```bash
+   docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "UPDATE users SET is_admin = true WHERE lower(email) = lower('"'"'you@example.com'"'"');"'
+   ```
+9. **Update later:** `git pull`, then rerun the `up -d --build` command from step 6.
+10. **Backups:** the setup script schedules `deploy/backup.sh` nightly at 02:30 into `backups/`. Also copy that folder off the VM, for example with `gcloud storage cp` or `rclone`, and snapshot the disk.
+
+Use the prod override file on every `docker compose` command (or add `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml` to `.env`). It adds Caddy and sets `TRUST_PROXY=2` for the Caddy to nginx to API chain.
+
+Payment is intentionally disabled, so paid plans stay pending until an administrator activates them from the Admin page. This procedure has not been run on a real VM yet; validate the compose and nginx files locally only.
+
 ## Services and health
 
 | Service | Check | Compose healthcheck |

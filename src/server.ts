@@ -16,6 +16,7 @@ import editingRouter from "./routes/editing.js";
 import assistantRouter from "./routes/assistant.js";
 import collaborationRouter from "./routes/collaboration.js";
 import preferencesRouter from "./routes/preferences.js";
+import accountRouter from "./routes/account.js";
 import { verifyDatabaseSchema } from "./services/jobService.js";
 import { cleanupAbandonedUploads } from "./services/uploadCleanupService.js";
 import {
@@ -37,6 +38,7 @@ import {
   notFoundHandler,
 } from "./middleware/errorHandler.js";
 import { logger } from "./utils/logger.js";
+import { closeProjectEventStreams } from "./routes/collaboration.js";
 
 const app = express();
 app.set("trust proxy", env.trustProxy);
@@ -124,6 +126,7 @@ apiV1Router.use("/", editingRouter);
 apiV1Router.use("/", assistantRouter);
 apiV1Router.use("/", collaborationRouter);
 apiV1Router.use("/", preferencesRouter);
+apiV1Router.use("/", accountRouter);
 
 app.use("/api", apiLimiter);
 app.use("/api/upload", uploadLimiter);
@@ -187,6 +190,7 @@ function shutdown(signal: NodeJS.Signals): Promise<void> {
     await attemptShutdown("Video worker shutdown", stopVideoWorker);
     await attemptShutdown("Render worker shutdown", stopRenderWorker);
     await attemptShutdown("AI assistant worker shutdown", stopAiAgentWorker);
+    closeProjectEventStreams();
 
     if (cleanupInProgress) {
       await attemptShutdown("Upload cleanup shutdown", () => cleanupInProgress!);

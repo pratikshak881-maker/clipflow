@@ -112,3 +112,25 @@ export function pixelsToSeconds(
   if (laneWidthPixels <= 0) return 0;
   return (deltaPixels / laneWidthPixels) * timelineSeconds;
 }
+
+export function snapClipStart(
+  changes: ClipChanges,
+  edges: number[],
+  thresholdSeconds: number
+): ClipChanges {
+  const candidates = [changes.start, changes.start + changes.duration];
+  let adjustment = 0;
+  let nearest = thresholdSeconds + 1;
+  for (const candidate of candidates) {
+    for (const edge of edges) {
+      const distance = Math.abs(candidate - edge);
+      if (distance <= thresholdSeconds && distance < nearest) {
+        nearest = distance;
+        adjustment = edge - candidate;
+      }
+    }
+  }
+  return adjustment === 0
+    ? changes
+    : { ...changes, start: Math.max(0, round(changes.start + adjustment)) };
+}

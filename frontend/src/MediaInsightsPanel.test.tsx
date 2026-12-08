@@ -1,4 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MediaInsightsPanel from "./MediaInsightsPanel";
 import { formatTime } from "./formatTime";
@@ -100,6 +101,118 @@ describe("MediaInsightsPanel", () => {
     render(<MediaInsightsPanel projectId="p" assetId="a" filename="clip.mp4" onSessionExpired={() => {}} />);
 
     expect((await screen.findByRole("alert")).textContent).toBe("Media could not be analyzed");
+  });
+
+  it("indexes visual scenes for semantic search", async () => {
+    fetchMock.mockImplementation((url: string) => {
+      if (String(url).endsWith("/visual-index")) {
+        return json(201, {
+          success: true,
+          segments: [{ start: 0, end: 5, description: "Presenter at a desk", source: "visual" }],
+        });
+      }
+      if (String(url).endsWith("/analysis")) {
+        return json(200, {
+          success: true,
+          analysis: { durationSeconds: 5, silences: [], scenes: [{ start: 0, end: 5 }] },
+        });
+      }
+      return json(404, { success: false });
+    });
+    const user = userEvent.setup();
+    render(
+      <MediaInsightsPanel
+        projectId="p"
+        assetId="a"
+        filename="clip.mp4"
+        onSessionExpired={() => {}}
+      />
+    );
+    await user.click(screen.getByRole("button", { name: "Index visual content" }));
+    expect(await screen.findByText("Indexed 1 visual scene(s).")).toBeTruthy();
+  });
+
+  it("analyzes a reference style and offers it for application", async () => {
+    const onApplyStyle = vi.fn().mockResolvedValue(undefined);
+    fetchMock.mockImplementation((url: string) => {
+      if (String(url).endsWith("/style-reference")) {
+        return json(201, {
+          success: true,
+          reference: {
+            style: {
+              effect: "warm",
+              brightness: 0.01,
+              contrast: 1.1,
+              saturation: 1.2,
+              fadeSeconds: 0.3,
+              summary: "Warm, punchy product footage.",
+            },
+          },
+        });
+      }
+      if (String(url).endsWith("/analysis")) {
+        return json(200, {
+          success: true,
+          analysis: { durationSeconds: 5, silences: [], scenes: [] },
+        });
+      }
+      return json(404, { success: false });
+    });
+    const user = userEvent.setup();
+    render(
+      <MediaInsightsPanel
+        projectId="p"
+        assetId="a"
+        filename="clip.mp4"
+        onSessionExpired={() => {}}
+        onApplyStyle={onApplyStyle}
+      />
+    );
+    await user.click(screen.getByRole("button", { name: "Analyze reference style" }));
+    expect(await screen.findByText("Warm, punchy product footage.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Apply style to video clips" }));
+    expect(onApplyStyle).toHaveBeenCalledWith(expect.objectContaining({ effect: "warm" }));
+  });
+
+  it("matches and applies original meme layouts", async () => {
+    const onApplyMemeTemplate = vi.fn().mockResolvedValue(undefined);
+    fetchMock.mockImplementation((url: string) => {
+      if (String(url).endsWith("/meme-templates")) {
+        return json(200, {
+          success: true,
+          templates: [{
+            id: "reaction",
+            name: "Reaction reveal",
+            description: "An original two-caption layout.",
+            primaryText: "WAIT FOR IT",
+            secondaryText: "THE REVEAL",
+            score: 0.91,
+          }],
+        });
+      }
+      if (String(url).endsWith("/analysis")) {
+        return json(200, {
+          success: true,
+          analysis: { durationSeconds: 5, silences: [], scenes: [] },
+        });
+      }
+      return json(404, { success: false });
+    });
+    const user = userEvent.setup();
+    render(
+      <MediaInsightsPanel
+        projectId="p"
+        assetId="a"
+        filename="clip.mp4"
+        onSessionExpired={() => {}}
+        onApplyMemeTemplate={onApplyMemeTemplate}
+      />
+    );
+    await user.click(screen.getByRole("button", { name: "Match meme templates" }));
+    await user.click(await screen.findByRole("button", { name: "Apply Reaction reveal" }));
+    expect(onApplyMemeTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "reaction" })
+    );
   });
 
   it("signals an expired session", async () => {

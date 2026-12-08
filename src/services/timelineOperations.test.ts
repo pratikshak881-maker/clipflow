@@ -111,6 +111,141 @@ test("timeline validation rejects unsafe or inconsistent render data", () => {
   );
 });
 
+test("face-aware reframing accepts normalized focus positions", () => {
+  const timeline = validateTimeline({
+    ...defaultTimeline(),
+    tracks: [{
+      id: randomUUID(),
+      type: "video",
+      name: "Video",
+      order: 0,
+      clips: [],
+    }],
+  });
+  const clipId = randomUUID();
+  const trackId = timeline.tracks[0]!.id;
+  const withClip = applyTimelineOperation(timeline, {
+    type: "addClip",
+    trackId,
+    clip: {
+      id: clipId,
+      type: "video",
+      assetId: randomUUID(),
+      start: 0,
+      duration: 2,
+      sourceStart: 0,
+      sourceDuration: 2,
+      playbackRate: 1,
+      properties: { fit: "cover", faceFocusX: 0.73 },
+    },
+  }).timeline;
+  assert.equal(withClip.tracks[0]!.clips[0]!.properties.faceFocusX, 0.73);
+  assert.throws(
+    () => applyTimelineOperation(withClip, {
+      type: "updateClip",
+      clipId,
+      changes: { properties: { faceFocusX: 1.1 } },
+    }),
+    /faceFocusX/
+  );
+});
+
+test("animate replaces a property's keyframe chain and validates ranges", () => {
+  const timeline = validateTimeline({
+    ...defaultTimeline(),
+    tracks: [{
+      id: randomUUID(),
+      type: "overlay",
+      name: "Graphics",
+      order: 0,
+      muted: false,
+      hidden: false,
+      clips: [{
+        id: randomUUID(),
+        type: "text",
+        text: "Animated title",
+        start: 0,
+        duration: 3,
+        sourceStart: 0,
+        sourceDuration: 3,
+        playbackRate: 1,
+        layer: 0,
+        properties: {},
+        keyframes: [
+          { property: "opacity", time: 1, value: 0.5 },
+        ],
+      }],
+    }],
+  });
+
+  const clipId = timeline.tracks[0]!.clips[0]!.id;
+  const animated = applyTimelineOperation(timeline, {
+    type: "animate",
+    clipId,
+    property: "opacity",
+    from: 0,
+    to: 1,
+    duration: 0.5,
+  }).timeline;
+  assert.deepEqual(animated.tracks[0]!.clips[0]!.keyframes, [
+    { property: "opacity", time: 0, value: 0 },
+    { property: "opacity", time: 0.5, value: 1 },
+  ]);
+  assert.throws(
+    () => applyTimelineOperation(animated, {
+      type: "animate",
+      clipId,
+      property: "opacity",
+      from: -1,
+      to: 1,
+    }),
+    /opacity/
+  );
+});
+
+test("track controls, duplication and ripple delete preserve a usable timeline", () => {
+  const assetId = randomUUID();
+  const timeline = validateTimeline({
+    ...defaultTimeline(),
+    tracks: [{
+      id: randomUUID(),
+      type: "video",
+      name: "Video",
+      order: 0,
+      clips: [0, 5, 10].map((start) => ({
+        id: randomUUID(),
+        type: "video",
+        assetId,
+        start,
+        duration: 5,
+        sourceStart: 0,
+        sourceDuration: 5,
+        playbackRate: 1,
+      })),
+    }],
+  });
+  const first = timeline.tracks[0]!.clips[0]!;
+  const middle = timeline.tracks[0]!.clips[1]!;
+  let edited = applyTimelineOperation(timeline, {
+    type: "updateTrack",
+    trackId: timeline.tracks[0]!.id,
+    changes: { muted: true, hidden: true },
+  }).timeline;
+  assert.equal(edited.tracks[0]!.muted, true);
+  assert.equal(edited.tracks[0]!.hidden, true);
+  edited = applyTimelineOperation(edited, {
+    type: "duplicateClip",
+    clipId: first.id,
+  }).timeline;
+  assert.equal(edited.tracks[0]!.clips.length, 4);
+  edited = applyTimelineOperation(edited, {
+    type: "rippleDelete",
+    clipId: middle.id,
+  }).timeline;
+  assert.equal(edited.tracks[0]!.clips.length, 3);
+  assert.ok(edited.tracks[0]!.clips.some((clip) => clip.start === 5 && clip.duration === 5));
+});
+
 test("canvas operation supports vertical output with validated cover fitting", () => {
   const assetId = randomUUID();
   const timeline = validateTimeline({

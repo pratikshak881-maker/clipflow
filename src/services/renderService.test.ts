@@ -22,6 +22,17 @@ test("validateSettings rejects burnInCaptions without a captionAssetId", () => {
   );
 });
 
+test("validateSettings preserves explicit production export quality", () => {
+  assert.equal(
+    validateSettings({ mode: "export", quality: "master" }).quality,
+    "master"
+  );
+  assert.throws(
+    () => validateSettings({ mode: "export", quality: "maximum" as "master" }),
+    /quality is invalid/
+  );
+});
+
 test("validateSettings rejects burnInCaptions on a non-mp4 format", () => {
   assert.throws(
     () =>

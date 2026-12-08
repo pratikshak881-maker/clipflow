@@ -2,12 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { API } from "./api";
 import MediaInsightsPanel from "./MediaInsightsPanel";
+import type {
+  MemeTemplate,
+  StyleRecommendation,
+} from "./MediaInsightsPanel";
 import CreativeTools from "./CreativeTools";
 import type { SearchHit } from "./CreativeTools";
 import ProjectComments from "./ProjectComments";
 import {
   moveClip,
   pixelsToSeconds,
+  snapClipStart,
   trimClipEnd,
   trimClipStart,
   type ClipChanges,
@@ -173,6 +178,8 @@ export default function TimelineEditor({
     moved: boolean;
   } | null>(null);
   const [textOverlay, setTextOverlay] = useState("");
+  const [graphicAnimation, setGraphicAnimation] = useState("fade");
+  const [snapEnabled, setSnapEnabled] = useState(true);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [transcribingAssetId, setTranscribingAssetId] = useState("");
@@ -182,8 +189,14 @@ export default function TimelineEditor({
   const [exportJob, setExportJob] = useState<RenderJob | null>(null);
   const [editorError, setEditorError] = useState("");
   const [liveNotice, setLiveNotice] = useState("");
+  const [collaborators, setCollaborators] = useState<
+    Array<{ userId: string; displayName: string }>
+  >([]);
   const [burnInCaptions, setBurnInCaptions] = useState(false);
   const [enhanceAudio, setEnhanceAudio] = useState(false);
+  const [exportQuality, setExportQuality] = useState<
+    "draft" | "standard" | "high" | "master"
+  >("standard");
   const [captionAssetId, setCaptionAssetId] = useState("");
   const timelineStateRef = useRef<TimelineState | null>(null);
 
@@ -191,7 +204,7 @@ export default function TimelineEditor({
 
   const loadProjectData = useCallback(async (): Promise<void> => {
     try {
-      const [state, media, versionList] = await Promise.all([
+      const [state, media, versionList, savedCaptions] = await Promise.all([
         request<TimelineState>(`${projectPath}/timeline`, onSessionExpired),
         request<{ assets: MediaAsset[] }>(
           `${projectPath}/media`,
@@ -201,12 +214,21 @@ export default function TimelineEditor({
           `${projectPath}/versions`,
           onSessionExpired
         ),
+        // Saved captions are optional; the editor still works if they cannot be loaded.
+        request<{ captions: TranscriptCaption[] }>(
+          `${projectPath}/captions`,
+          onSessionExpired
+        ).catch(() => ({ captions: [] as TranscriptCaption[] })),
       ]);
       timelineStateRef.current = state;
       setTimelineState(state);
       setAssets(media.assets);
       setVersions(versionList.versions);
-      setTranscriptions({});
+      setTranscriptions(
+        Object.fromEntries(
+          savedCaptions.captions.map((caption) => [caption.mediaAssetId, caption])
+        )
+      );
       setSelectedClipId("");
     } catch (loadError) {
       setEditorError(
@@ -224,35 +246,65 @@ export default function TimelineEditor({
     return () => window.clearTimeout(timer);
   }, [loadProjectData]);
 
-  // Pull in timeline changes made by collaborators without disturbing local state.
+  // One authenticated stream provides presence, timeline revisions and comment updates.
   useEffect(() => {
+    if (typeof EventSource === "undefined") return;
     let active = true;
     let checking = false;
-    const timer = window.setInterval(() => {
+    let lastCommentCount: number | null = null;
+    const stream = new EventSource(`${API}${projectPath}/events`, {
+      withCredentials: true,
+    });
+    stream.addEventListener("state", (event) => {
       const current = timelineStateRef.current;
-      if (checking || !current || document.visibilityState === "hidden") return;
-      if (dragRef.current) return;
+      if (!active || !current) return;
+      let live: {
+        revision: number;
+        commentCount: number;
+        presence: Array<{ userId: string; displayName: string }>;
+      };
+      try {
+        live = JSON.parse((event as MessageEvent).data) as typeof live;
+      } catch {
+        return;
+      }
+      setCollaborators(live.presence);
+      if (
+        lastCommentCount !== null &&
+        live.commentCount !== lastCommentCount
+      ) {
+        window.dispatchEvent(
+          new CustomEvent("clipflow:comments-changed", {
+            detail: { projectId },
+          })
+        );
+      }
+      lastCommentCount = live.commentCount;
+      if (
+        checking ||
+        dragRef.current ||
+        live.revision <= (timelineStateRef.current?.revision ?? 0)
+      ) return;
       checking = true;
-      void request<{ revision: number }>(`${projectPath}/live`, onSessionExpired)
-        .then(async (live) => {
-          const latest = timelineStateRef.current;
-          if (!active || !latest || live.revision <= latest.revision) return;
-          const state = await request<TimelineState>(`${projectPath}/timeline`, onSessionExpired);
+      void request<TimelineState>(`${projectPath}/timeline`, onSessionExpired)
+        .then((state) => {
           if (!active || state.revision <= (timelineStateRef.current?.revision ?? 0)) return;
           timelineStateRef.current = state;
           setTimelineState(state);
           setLiveNotice("Timeline updated by a collaborator.");
         })
-        .catch(() => undefined)
         .finally(() => {
           checking = false;
         });
-    }, 6000);
+    });
+    stream.onerror = () => {
+      setCollaborators([]);
+    };
     return () => {
       active = false;
-      window.clearInterval(timer);
+      stream.close();
     };
-  }, [projectPath, onSessionExpired]);
+  }, [onSessionExpired, projectId, projectPath]);
 
   const selectedClip = useMemo(
     () =>
@@ -394,6 +446,21 @@ export default function TimelineEditor({
   ): Promise<void> {
     try {
       await applyOperation({ type: "setCanvas", width: 1080, height: 1920, fitMode: "cover" });
+      const focus = await request<{
+        focusX: number;
+        detected: boolean;
+        source: "vision" | "center";
+      }>(
+        `${projectPath}/media/${encodeURIComponent(asset.id)}/face-focus`,
+        onSessionExpired,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            start: range.start + range.duration / 2,
+          }),
+        }
+      );
       const track = await ensureTrack("video");
       const latestTrack =
         timelineStateRef.current?.timeline.tracks.find((candidate) => candidate.id === track.id) ??
@@ -415,13 +482,81 @@ export default function TimelineEditor({
           sourceDuration: range.duration,
           playbackRate: 1,
           layer: 0,
-          properties: {},
+          properties: { fit: "cover", faceFocusX: focus.focusX },
           keyframes: [],
         },
       });
-    } catch {
-      // The operation error is already shown by applyOperation.
+      setLiveNotice(
+        focus.detected
+          ? "Short added with face-aware framing."
+          : "Short added with centered framing; no clear face was detected."
+      );
+    } catch (error) {
+      setEditorError(
+        error instanceof Error ? error.message : "Could not create the Short."
+      );
     }
+  }
+
+  async function applyReferenceStyle(style: StyleRecommendation): Promise<void> {
+    const clips = timelineStateRef.current?.timeline.tracks
+      .flatMap((track) => track.clips)
+      .filter((clip) => clip.type === "video") ?? [];
+    if (clips.length === 0) {
+      setEditorError("Add a video clip before applying a reference style.");
+      return;
+    }
+    for (const clip of clips) {
+      await applyOperation({
+        type: "updateClip",
+        clipId: clip.id,
+        changes: {
+          properties: {
+            ...clip.properties,
+            effect: style.effect,
+            color: {
+              brightness: style.brightness,
+              contrast: style.contrast,
+              saturation: style.saturation,
+            },
+            fadeIn: style.fadeSeconds,
+            fadeOut: style.fadeSeconds,
+          },
+        },
+      });
+    }
+    setLiveNotice(`Applied reference style to ${clips.length} video clip(s).`);
+  }
+
+  async function applyMemeTemplate(template: MemeTemplate): Promise<void> {
+    const timeline = timelineStateRef.current?.timeline;
+    if (!timeline) {
+      setEditorError("Timeline has not loaded.");
+      return;
+    }
+    const duration = Math.max(
+      0.1,
+      ...timeline.tracks.flatMap((track) =>
+        track.clips.map((clip) => clip.start + clip.duration)
+      )
+    );
+    const overlayTrack = await ensureTrack("overlay");
+    for (const [index, text] of [template.primaryText, template.secondaryText].entries()) {
+      await applyOperation({
+        type: "textOverlay",
+        trackId: overlayTrack.id,
+        start: index === 0 ? 0 : duration / 2,
+        duration: Math.max(0.75, duration / 2),
+        text,
+        properties: {
+          fontSize: timeline.width > timeline.height ? 64 : 74,
+          fontColor: "#ffffff",
+          backgroundColor: "#111111",
+          textAlign: "center",
+        },
+      });
+    }
+    setLiveNotice(`Applied the original ${template.name} layout.`);
   }
 
   async function addSegmentToTimeline(hit: SearchHit): Promise<void> {
@@ -545,6 +680,25 @@ export default function TimelineEditor({
         (end, clip) => Math.max(end, clip.start + clip.duration),
         0
       );
+      const keyframes =
+        graphicAnimation === "slide"
+          ? [
+              { property: "x", time: 0, value: -600 },
+              { property: "x", time: 0.65, value: 80 },
+              { property: "opacity", time: 0, value: 0 },
+              { property: "opacity", time: 0.35, value: 1 },
+            ]
+          : graphicAnimation === "pop"
+            ? [
+                { property: "scale", time: 0, value: 0.35 },
+                { property: "scale", time: 0.4, value: 1 },
+                { property: "opacity", time: 0, value: 0 },
+                { property: "opacity", time: 0.25, value: 1 },
+              ]
+            : [
+                { property: "opacity", time: 0, value: 0 },
+                { property: "opacity", time: 0.4, value: 1 },
+              ];
       await applyOperation({
         type: "addClip",
         trackId: track.id,
@@ -564,12 +718,89 @@ export default function TimelineEditor({
             backgroundColor: "#000000",
             textAlign: "center",
           },
-          keyframes: [],
+          keyframes,
         },
       });
       setTextOverlay("");
     } catch {
       // The operation error is already shown by applyOperation.
+    }
+  }
+
+  async function addGraphicPreset(
+    preset: "lower-third" | "chapter-title" | "callout"
+  ): Promise<void> {
+      try {
+        const track = await ensureTrack("overlay");
+        const latestTrack =
+          timelineStateRef.current?.timeline.tracks.find(
+            (candidate) => candidate.id === track.id
+          ) ?? track;
+        const start = latestTrack.clips.reduce(
+          (end, clip) => Math.max(end, clip.start + clip.duration),
+          0
+        );
+        const duration = preset === "lower-third" ? 5 : preset === "callout" ? 3 : 4;
+        const text = preset === "lower-third"
+          ? "NAME · TITLE"
+          : preset === "chapter-title"
+            ? "CHAPTER TITLE"
+            : "IMPORTANT POINT";
+        const properties =
+          preset === "lower-third"
+            ? {
+                x: 96,
+                y: 780,
+                fontSize: 38,
+                fontColor: "#ffffff",
+                backgroundColor: "#111827",
+              }
+            : preset === "chapter-title"
+              ? {
+                  x: 130,
+                  y: 420,
+                  fontSize: 72,
+                  fontColor: "#ffffff",
+                  backgroundColor: "#202849",
+                }
+              : {
+                  x: 700,
+                  y: 180,
+                  fontSize: 48,
+                  fontColor: "#111827",
+                  backgroundColor: "#e6c47c",
+                };
+        await applyOperation({
+          type: "addClip",
+          trackId: track.id,
+          clip: {
+            id: crypto.randomUUID(),
+            type: "text",
+            text,
+            start,
+            duration,
+            sourceStart: 0,
+            sourceDuration: duration,
+            playbackRate: 1,
+            layer: 10,
+            properties,
+            keyframes:
+              preset === "chapter-title"
+                ? [
+                    { property: "opacity", time: 0, value: 0 },
+                    { property: "opacity", time: 0.5, value: 1 },
+                    { property: "opacity", time: duration - 0.5, value: 1 },
+                    { property: "opacity", time: duration, value: 0 },
+                  ]
+                : [
+                    { property: "x", time: 0, value: Math.max(-600, Number(properties.x) - 500) },
+                    { property: "x", time: 0.55, value: Number(properties.x) },
+                  ],
+          },
+        });
+        setLiveNotice(`Added ${preset.replace("-", " ")} graphic.`);
+      } catch {
+        // The operation error is already displayed by applyOperation.
     }
   }
 
@@ -702,6 +933,7 @@ export default function TimelineEditor({
           body: JSON.stringify({
             ...(burnInCaptions ? { burnInCaptions: true, captionAssetId } : {}),
             ...(enhanceAudio ? { enhanceAudio: true } : {}),
+            quality: exportQuality,
           }),
         }
       );
@@ -809,10 +1041,20 @@ export default function TimelineEditor({
 
   function dragChangesFor(drag: NonNullable<typeof dragRef.current>, clientX: number): ClipChanges {
     const delta = pixelsToSeconds(clientX - drag.startX, drag.laneWidth, timelineDuration);
-    if (drag.mode === "move") return moveClip(drag.clip, delta);
-    return drag.mode === "trimStart"
+    const changes = drag.mode === "move"
+      ? moveClip(drag.clip, delta)
+      : drag.mode === "trimStart"
       ? trimClipStart(drag.clip, delta)
       : trimClipEnd(drag.clip, delta);
+    if (!snapEnabled) return changes;
+    const threshold = timelineDuration / Math.max(300, drag.laneWidth);
+    const edges = allClips
+      .filter((clip) => clip.id !== drag.clip.id)
+      .flatMap((clip) => [clip.start, clip.start + clip.duration])
+      .concat([0, timelineState?.timeline.tracks
+        ? timelineDuration
+        : 0]);
+    return snapClipStart(changes, edges, threshold);
   }
 
   function handleClipKey(event: React.KeyboardEvent<HTMLElement>, clip: TimelineClip): void {
@@ -822,6 +1064,11 @@ export default function TimelineEditor({
       void applyOperation({ type: "removeClip", clipId: clip.id })
         .then(() => setSelectedClipId(""))
         .catch(() => undefined);
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "d") {
+      event.preventDefault();
+      void applyOperation({ type: "duplicateClip", clipId: clip.id }).catch(() => undefined);
       return;
     }
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -836,6 +1083,14 @@ export default function TimelineEditor({
 
   return (
     <section className="editor-card" aria-labelledby="editor-heading">
+    <div className="collaborator-presence" aria-label="Active collaborators" aria-live="polite">
+      <span className="presence-dot" />
+      {collaborators.length > 0
+        ? `${collaborators.length} active · ${collaborators
+            .map((person) => person.displayName)
+            .join(", ")}`
+        : "Live collaboration connected"}
+    </div>
       <div className="section-heading">
         <div>
           <h2 id="editor-heading">Timeline editor</h2>
@@ -993,6 +1248,8 @@ export default function TimelineEditor({
                     ? {
                         onCreateShort: (range: { start: number; duration: number }) =>
                           createShort(assets.find((asset) => asset.id === insightsAssetId)!, range),
+                        onApplyStyle: applyReferenceStyle,
+                        onApplyMemeTemplate: applyMemeTemplate,
                       }
                     : {})}
                 />
@@ -1014,6 +1271,17 @@ export default function TimelineEditor({
                     onChange={(event) => setTextOverlay(event.target.value)}
                     placeholder="Type a title or caption"
                   />
+                  <label>
+                    Animation
+                    <select
+                      value={graphicAnimation}
+                      onChange={(event) => setGraphicAnimation(event.target.value)}
+                    >
+                      <option value="fade">Fade in</option>
+                      <option value="slide">Slide in</option>
+                      <option value="pop">Pop title</option>
+                    </select>
+                  </label>
                   <button
                     type="submit"
                     className="editor-button"
@@ -1022,6 +1290,37 @@ export default function TimelineEditor({
                     Add overlay
                   </button>
                 </form>
+              )}
+              {canEdit && (
+                <div className="graphic-pack" aria-label="Long-form graphics package">
+                  <strong>Graphics package</strong>
+                  <p className="editor-muted">
+                    Production-ready text graphics with motion and editable layers.
+                  </p>
+                  <div className="graphic-pack__actions">
+                    <button
+                      type="button"
+                      className="editor-button"
+                      onClick={() => void addGraphicPreset("lower-third")}
+                    >
+                      Lower third
+                    </button>
+                    <button
+                      type="button"
+                      className="editor-button"
+                      onClick={() => void addGraphicPreset("chapter-title")}
+                    >
+                      Chapter title
+                    </button>
+                    <button
+                      type="button"
+                      className="editor-button"
+                      onClick={() => void addGraphicPreset("callout")}
+                    >
+                      Callout
+                    </button>
+                  </div>
+                </div>
               )}
             </aside>
 
@@ -1057,6 +1356,14 @@ export default function TimelineEditor({
                   onChange={(event) => setZoom(Number(event.target.value))}
                 />
               </label>
+              <label className="timeline-snap">
+                <input
+                  type="checkbox"
+                  checked={snapEnabled}
+                  onChange={(event) => setSnapEnabled(event.target.checked)}
+                />
+                Snap clips to nearby edges
+              </label>
               <div
                 className="timeline-scroll"
                 style={{ "--timeline-zoom": zoom } as React.CSSProperties}
@@ -1079,6 +1386,40 @@ export default function TimelineEditor({
                     <div className="track-label">
                       <strong>{track.name}</strong>
                       <span>{track.type}</span>
+                      {canEdit && (
+                        <div className="track-controls" aria-label={`${track.name} controls`}>
+                          <button
+                            type="button"
+                            className="track-control"
+                            aria-pressed={track.hidden}
+                            aria-label={`${track.hidden ? "Show" : "Hide"} ${track.name}`}
+                            onClick={() =>
+                              void applyOperation({
+                                type: "updateTrack",
+                                trackId: track.id,
+                                changes: { hidden: !track.hidden },
+                              })
+                            }
+                          >
+                            {track.hidden ? "Show" : "Hide"}
+                          </button>
+                          <button
+                            type="button"
+                            className="track-control"
+                            aria-pressed={track.muted}
+                            aria-label={`${track.muted ? "Unmute" : "Mute"} ${track.name}`}
+                            onClick={() =>
+                              void applyOperation({
+                                type: "updateTrack",
+                                trackId: track.id,
+                                changes: { muted: !track.muted },
+                              })
+                            }
+                          >
+                            {track.muted ? "Muted" : "Mute"}
+                          </button>
+                        </div>
+                      )}
                     </div>
                     <div className="track-lane">
                       {track.clips.map((clip) => {
@@ -1160,6 +1501,36 @@ export default function TimelineEditor({
                         }
                       >
                         Remove clip
+                      </button>
+                    )}
+                    {canEdit && (
+                      <button
+                        type="button"
+                        className="editor-button"
+                        disabled={saving}
+                        onClick={() =>
+                          void applyOperation({
+                            type: "duplicateClip",
+                            clipId: selectedClip.id,
+                          }).catch(() => undefined)
+                        }
+                      >
+                        Duplicate clip
+                      </button>
+                    )}
+                    {canEdit && (
+                      <button
+                        type="button"
+                        className="editor-button"
+                        disabled={saving}
+                        onClick={() =>
+                          void applyOperation({
+                            type: "rippleDelete",
+                            clipId: selectedClip.id,
+                          }).then(() => setSelectedClipId("")).catch(() => undefined)
+                        }
+                      >
+                        Ripple delete
                       </button>
                     )}
                   </div>
@@ -1332,6 +1703,22 @@ export default function TimelineEditor({
                   onChange={(event) => setEnhanceAudio(event.target.checked)}
                 />
                 Enhance audio (denoise + loudness)
+              </label>
+              <label className="caption-toggle">
+                Export quality
+                <select
+                  value={exportQuality}
+                  onChange={(event) =>
+                    setExportQuality(
+                      event.target.value as "draft" | "standard" | "high" | "master"
+                    )
+                  }
+                >
+                  <option value="draft">Draft — fastest</option>
+                  <option value="standard">Standard — CRF 20</option>
+                  <option value="high">High — CRF 18</option>
+                  <option value="master">Master — CRF 16, highest audio quality</option>
+                </select>
               </label>
               {Object.keys(transcriptions).length > 0 && (
                 <div className="caption-export-controls">

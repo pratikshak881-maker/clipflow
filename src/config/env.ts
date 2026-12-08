@@ -2,6 +2,7 @@ import dotenv from "dotenv";
 import {
   resolveAiConfiguration,
   resolveGroqTranscriptionConfiguration,
+  resolveMediaGenerationConfiguration,
 } from "./aiConfig.js";
 
 dotenv.config();
@@ -82,6 +83,10 @@ const aiBaseUrl = validatedBaseUrl(
   process.env.AI_BASE_URL?.trim() || "https://api.openai.com/v1",
   "AI_BASE_URL"
 );
+const mediaBaseUrl = validatedBaseUrl(
+  process.env.AI_MEDIA_BASE_URL?.trim() || "https://api.openai.com/v1",
+  "AI_MEDIA_BASE_URL"
+);
 const provider = process.env.AI_PROVIDER;
 const aiConfiguration = resolveAiConfiguration({
   nodeEnv,
@@ -97,6 +102,15 @@ const transcriptionConfiguration = resolveGroqTranscriptionConfiguration({
   model: process.env.GROQ_TRANSCRIPTION_MODEL?.trim() || "whisper-large-v3-turbo",
   baseUrl: groqBaseUrl,
 });
+const mediaGenerationConfiguration = resolveMediaGenerationConfiguration({
+  apiKey: process.env.AI_MEDIA_API_KEY || process.env.OPENAI_API_KEY,
+  imageModel: process.env.AI_IMAGE_MODEL,
+  speechModel: process.env.AI_SPEECH_MODEL,
+  visionModel: process.env.AI_VISION_MODEL,
+  embeddingModel: process.env.AI_EMBEDDING_MODEL,
+  defaultVoice: process.env.AI_SPEECH_VOICE,
+  baseUrl: mediaBaseUrl,
+});
 
 export const env = Object.freeze({
   databaseUrl,
@@ -107,4 +121,5 @@ export const env = Object.freeze({
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   ai: aiConfiguration,
   transcription: transcriptionConfiguration,
+  mediaGeneration: mediaGenerationConfiguration,
 });

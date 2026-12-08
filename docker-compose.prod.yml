@@ -1,0 +1,30 @@
+services:
+  # Public HTTPS entry point. Caddy obtains and renews the certificate for DOMAIN automatically.
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN (for example clipflow.example.com) in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      frontend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Caddy -> nginx -> API is two proxy hops.
+  migrate:
+    environment:
+      TRUST_PROXY: "2"
+  api:
+    environment:
+      TRUST_PROXY: "2"
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -9,6 +9,14 @@ interface CreatorPreferenceValues {
   captionFontColor: string;
   captionBackgroundColor: string;
   editingGuidance: string;
+  learnFromEdits: boolean;
+}
+
+interface LearnedPreference {
+  key: string;
+  value: string | number;
+  evidenceCount: number;
+  confidence: number;
 }
 
 interface ApiResponse {
@@ -24,6 +32,7 @@ const defaults: CreatorPreferenceValues = {
   captionFontColor: "#ffffff",
   captionBackgroundColor: "#000000",
   editingGuidance: "",
+  learnFromEdits: false,
 };
 
 interface CreatorPreferencesProps {
@@ -38,6 +47,8 @@ export default function CreatorPreferences({
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [learned, setLearned] = useState<LearnedPreference[]>([]);
+  const [resetting, setResetting] = useState(false);
 
   const loadPreferences = useCallback(async () => {
     try {
@@ -53,6 +64,17 @@ export default function CreatorPreferences({
         throw new Error(data.error?.message || "Unable to load creator preferences.");
       }
       setValues(data.preferences);
+      const learnedResponse = await fetch(
+        `${API}/api/v1/learned-preferences`,
+        { credentials: "include" }
+      );
+      const learnedData = (await learnedResponse.json()) as {
+        success: boolean;
+        preferences?: LearnedPreference[];
+      };
+      if (learnedResponse.ok && learnedData.success) {
+        setLearned(learnedData.preferences ?? []);
+      }
     } catch (loadError) {
       setError(
         loadError instanceof Error ? loadError.message : "Unable to load creator preferences."
@@ -105,6 +127,26 @@ export default function CreatorPreferences({
     value: CreatorPreferenceValues[K]
   ) {
     setValues((current) => ({ ...current, [key]: value }));
+  }
+
+  async function resetLearning(): Promise<void> {
+    setResetting(true);
+    setError("");
+    try {
+      const response = await fetch(`${API}/api/v1/learned-preferences`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (!response.ok) throw new Error("Unable to reset learned preferences.");
+      setLearned([]);
+      setMessage("Learned style preferences were reset.");
+    } catch (resetError) {
+      setError(
+        resetError instanceof Error ? resetError.message : "Unable to reset learned preferences."
+      );
+    } finally {
+      setResetting(false);
+    }
   }
 
   return (
@@ -178,12 +220,41 @@ export default function CreatorPreferences({
               placeholder="For example: prefer concise captions and high-contrast titles."
             />
           </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={values.learnFromEdits}
+              onChange={(event) => update("learnFromEdits", event.target.checked)}
+            />
+            Learn my style from newly rendered timelines
+          </label>
           {error && <p className="error" role="alert">{error}</p>}
           {message && <p className="collaboration-message" role="status">{message}</p>}
           <button type="submit" className="editor-button editor-button-primary" disabled={saving}>
             {saving ? "Saving..." : "Save preferences"}
           </button>
         </form>
+      )}
+      {learned.length > 0 && (
+        <section aria-label="Learned style preferences">
+          <h3>Learned style</h3>
+          <ul>
+            {learned.map((preference) => (
+              <li key={preference.key}>
+                {preference.key.replaceAll("_", " ")}: {String(preference.value)} (
+                {Math.round(preference.confidence * 100)}%, {preference.evidenceCount} renders)
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            className="editor-button"
+            disabled={resetting}
+            onClick={() => void resetLearning()}
+          >
+            {resetting ? "Resetting..." : "Reset learned style"}
+          </button>
+        </section>
       )}
     </section>
   );

@@ -168,6 +168,7 @@ describe("TimelineEditor export retry", () => {
       }
       return jsonResponse(404, { success: false });
     });
+
     const user = userEvent.setup();
     render(
       <TimelineEditor
@@ -193,6 +194,32 @@ describe("TimelineEditor export retry", () => {
         .map(([, init]) => JSON.parse(String(init?.body)).operation);
       expect(bodies.at(-1).changes.duration).toBe(4.9);
     });
+  });
+
+  it("duplicates a selected clip through the inspector", async () => {
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/timeline")) return jsonResponse(200, baseTimeline);
+      if (target.endsWith("/media")) return jsonResponse(200, { success: true, assets: [] });
+      if (target.endsWith("/versions")) return jsonResponse(200, { success: true, versions: [] });
+      if (target.endsWith("/operations") && init?.method === "POST") {
+        return jsonResponse(200, { ...baseTimeline, revision: 2 });
+      }
+      return jsonResponse(404, { success: false });
+    });
+    const user = userEvent.setup();
+    render(
+      <TimelineEditor
+        workspaceId="ws-1"
+        projectId="proj-1"
+        canEdit
+        onSessionExpired={onSessionExpired}
+      />
+    );
+    await user.click(await screen.findByRole("button", { name: /^video/ }));
+    await user.click(screen.getByRole("button", { name: "Duplicate clip" }));
+    const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/operations"));
+    expect(JSON.parse(String(call?.[1]?.body)).operation.type).toBe("duplicateClip");
   });
 
   it("submits burnInCaptions and the chosen captionAssetId once a transcript exists", async () => {
@@ -264,7 +291,11 @@ describe("TimelineEditor export retry", () => {
       );
       expect(exportCall).toBeTruthy();
       const body = JSON.parse(String((exportCall?.[1] as RequestInit).body));
-      expect(body).toEqual({ burnInCaptions: true, captionAssetId: "asset-1" });
+      expect(body).toEqual({
+        burnInCaptions: true,
+        captionAssetId: "asset-1",
+        quality: "standard",
+      });
     });
   });
 });

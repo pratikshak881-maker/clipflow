@@ -51,7 +51,6 @@ const keyframeProperties = new Set([
   "opacity",
   "rotation",
   "volume",
-  "muteAudio",
 ]);
 export const clipEffects = [
   "none", "grayscale", "sepia", "vignette", "cinematic", "vivid", "warm", "cool", "noir",
@@ -80,6 +79,7 @@ const clipPropertyKeys = new Set([
   "textAlign",
   "blur",
   "effect",
+  "faceFocusX",
 ]);
 
 function invalid(message: string): never {
@@ -182,6 +182,8 @@ function parseProperties(
     const number = optionalNumber(input, key, -10000, 10000);
     if (number !== undefined) output[key] = number;
   }
+  const faceFocusX = optionalNumber(input, "faceFocusX", 0, 1);
+  if (faceFocusX !== undefined) output.faceFocusX = faceFocusX;
   for (const key of ["width", "height"] as const) {
     const number = optionalNumber(input, key, 1, 7680);
     if (number !== undefined) output[key] = number;
@@ -355,10 +357,25 @@ function parseClip(value: unknown): TimelineClip {
     ) {
       invalid("keyframe.property is not supported");
     }
+    const property = keyframe.property as Keyframe["property"];
+    const ranges: Record<Keyframe["property"], [number, number]> = {
+      x: [-10000, 10000],
+      y: [-10000, 10000],
+      scale: [0.05, 8],
+      opacity: [0, 1],
+      rotation: [-3600, 3600],
+      volume: [0, 4],
+    };
+    const [minimum, maximum] = ranges[property];
     return {
       property: keyframe.property as Keyframe["property"],
       time: numberValue(keyframe.time, "keyframe.time", 0, duration),
-      value: numberValue(keyframe.value, "keyframe.value", -10000, 10000),
+      value: numberValue(
+        keyframe.value,
+        `keyframe.value for ${property}`,
+        minimum,
+        maximum
+      ),
     };
   });
   keyframes.sort((a, b) => a.time - b.time || a.property.localeCompare(b.property));

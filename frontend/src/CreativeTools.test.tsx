@@ -26,7 +26,7 @@ describe("CreativeTools", () => {
     render(
       <CreativeTools projectId="p1" canEdit onSessionExpired={vi.fn()} onUseSegment={onUseSegment} onScriptVideoCreated={vi.fn()} />
     );
-    await user.type(screen.getByLabelText("Search spoken words"), "pricing");
+    await user.type(screen.getByLabelText("Search words and visuals"), "pricing");
     await user.click(screen.getByRole("button", { name: "Search" }));
     expect(await screen.findByText("Our pricing is low")).toBeTruthy();
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/search?q=pricing");
@@ -45,11 +45,33 @@ describe("CreativeTools", () => {
     await user.click(screen.getByRole("button", { name: "Create video" }));
     await screen.findByLabelText("Script to video");
     expect(onCreated).toHaveBeenCalledWith("new-asset");
-    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ script: "Hello world", style: "midnight" });
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      script: "Hello world",
+      style: "midnight",
+      generation: { generateVisuals: false, narrate: false, voice: "alloy" },
+    });
 
     rerender(
       <CreativeTools projectId="p1" canEdit={false} onSessionExpired={vi.fn()} onUseSegment={vi.fn()} onScriptVideoCreated={onCreated} />
     );
     expect(screen.queryByLabelText("Script to video")).toBeNull();
+  });
+
+  it("sends AI visual and narration choices", async () => {
+    fetchMock.mockImplementation(() => json(201, { success: true, asset: { id: "new-asset" } }));
+    const user = userEvent.setup();
+    render(
+      <CreativeTools projectId="p1" canEdit onSessionExpired={vi.fn()} onUseSegment={vi.fn()} onScriptVideoCreated={vi.fn()} />
+    );
+    await user.type(screen.getByLabelText("Script to video"), "Narrate this scene.");
+    await user.click(screen.getByLabelText("Generate AI visuals"));
+    await user.click(screen.getByLabelText("Add AI narration"));
+    await user.selectOptions(screen.getByLabelText("Narration voice"), "nova");
+    await user.click(screen.getByRole("button", { name: "Create video" }));
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).generation).toEqual({
+      generateVisuals: true,
+      narrate: true,
+      voice: "nova",
+    });
   });
 });

@@ -2,6 +2,10 @@ import { pool } from "../config/database.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import type { WorkspaceRole } from "./authorizationService.js";
 import { requireWorkspaceRole } from "./authorizationService.js";
+import {
+  assertProjectCapacity,
+  logAccountActivity,
+} from "./accountService.js";
 
 const readableRoles: WorkspaceRole[] = ["owner", "admin", "editor", "viewer"];
 const editableRoles: WorkspaceRole[] = ["owner", "admin", "editor"];
@@ -72,6 +76,7 @@ export async function createWorkspaceProject(
         "Insufficient workspace permissions"
       );
     }
+    await assertProjectCapacity(client, userId, workspaceId);
 
     const result = await client.query(
       `INSERT INTO projects (workspace_id, created_by, title)
@@ -81,6 +86,10 @@ export async function createWorkspaceProject(
     );
     const project = result.rows[0];
     if (!project) throw new Error("Project creation returned no project");
+    await logAccountActivity(client, userId, "project", "Created a project", {
+      projectId: project.id,
+      title: project.title,
+    });
     await client.query("COMMIT");
     return project;
   } catch (error) {

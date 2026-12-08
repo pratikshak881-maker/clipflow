@@ -93,6 +93,79 @@ async function saveCaption(
   return { id: caption.id, createdAt: caption.created_at };
 }
 
+export interface SavedCaption {
+  id: string;
+  projectId: string;
+  mediaAssetId: string;
+  text: string;
+  segments: { start: number; end: number; text: string }[];
+  model: string;
+  createdAt: string;
+}
+
+export interface CaptionRow {
+  id: string;
+  project_id: string;
+  media_asset_id: string;
+  content: unknown;
+  created_at: Date;
+}
+
+export function toSavedCaption(row: CaptionRow): SavedCaption | null {
+  const content = row.content as {
+    text?: unknown;
+    segments?: unknown;
+    model?: unknown;
+  } | null;
+  if (!content || !Array.isArray(content.segments)) return null;
+  const segments = content.segments.filter(
+    (segment): segment is { start: number; end: number; text: string } =>
+      typeof segment === "object" &&
+      segment !== null &&
+      Number.isFinite((segment as { start: unknown }).start) &&
+      Number.isFinite((segment as { end: unknown }).end) &&
+      typeof (segment as { text: unknown }).text === "string"
+  );
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    mediaAssetId: row.media_asset_id,
+    text: typeof content.text === "string" ? content.text : segments.map((s) => s.text).join(" "),
+    segments,
+    model: typeof content.model === "string" ? content.model : "unknown",
+    createdAt: row.created_at.toISOString(),
+  };
+}
+
+// Latest saved transcript per media asset, so captions survive reloads and new sessions.
+export async function listProjectCaptions(
+  userId: string,
+  projectId: string,
+  dependencies: Pick<TranscriptionServiceDependencies, "authorizeProjectScope"> & {
+    query?: (sql: string, params: unknown[]) => Promise<{ rows: CaptionRow[] }>;
+  } = {}
+): Promise<SavedCaption[]> {
+  const authorize = dependencies.authorizeProjectScope ?? getAuthorizedProjectScope;
+  const scope = await authorize(userId, projectId, "read");
+  const run =
+    dependencies.query ??
+    ((sql: string, params: unknown[]) => pool.query<CaptionRow>(sql, params));
+  const result = await run(
+    `SELECT DISTINCT ON (c.media_asset_id)
+            c.id, c.project_id, c.media_asset_id, c.content, c.created_at
+     FROM captions c
+     JOIN media_assets m
+       ON m.workspace_id = c.workspace_id AND m.project_id = c.project_id
+      AND m.id = c.media_asset_id AND m.status = 'ready'
+     WHERE c.workspace_id = $1 AND c.project_id = $2
+     ORDER BY c.media_asset_id, c.created_at DESC, c.id DESC`,
+    [scope.workspaceId, projectId]
+  );
+  return result.rows
+    .map(toSavedCaption)
+    .filter((caption): caption is SavedCaption => caption !== null);
+}
+
 function extractCompressedAudio(inputPath: string, outputPath: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const command = ffmpeg(inputPath)

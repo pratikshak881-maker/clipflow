@@ -65,13 +65,25 @@ export default function ProjectComments({
       }
     }
     const first = window.setTimeout(() => void refresh(), 0);
-    const timer = window.setInterval(() => void refresh(), pollMs);
+    const timer = typeof EventSource === "undefined"
+      ? window.setInterval(() => void refresh(), pollMs)
+      : undefined;
     return () => {
       active = false;
       window.clearTimeout(first);
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearInterval(timer);
     };
   }, [call, pollMs]);
+
+  useEffect(() => {
+    const refresh = (event: Event) => {
+      const detail = (event as CustomEvent<{ projectId?: string }>).detail;
+      if (detail?.projectId !== projectId) return;
+      void call("").then((data) => setComments(data.comments ?? []));
+    };
+    window.addEventListener("clipflow:comments-changed", refresh);
+    return () => window.removeEventListener("clipflow:comments-changed", refresh);
+  }, [call, projectId]);
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();

@@ -10,6 +10,10 @@ import {
   getCreatorPreferences,
   saveCreatorPreferences,
 } from "../services/creatorPreferenceService.js";
+import {
+  listLearnedPreferences,
+  resetLearnedPreferences,
+} from "../services/creatorLearningService.js";
 
 const router = express.Router();
 router.use(authenticate);
@@ -63,6 +67,26 @@ router.post("/memory", async (req, res, next) => {
 router.delete("/memory/:id", async (req, res, next) => {
   try {
     await deleteCreatorMemory(requireUserId(req), req.params.id ?? "");
+    res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/learned-preferences", async (req, res, next) => {
+  try {
+    res.json({
+      success: true,
+      preferences: await listLearnedPreferences(requireUserId(req)),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.delete("/learned-preferences", async (req, res, next) => {
+  try {
+    await resetLearnedPreferences(requireUserId(req));
     res.json({ success: true });
   } catch (error) {
     next(error);

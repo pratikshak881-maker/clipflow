@@ -4,6 +4,11 @@ import { pool } from "../config/database.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import { getAuthorizedProjectScope, isUuid } from "./authorizationService.js";
 import { getProjectTimeline } from "./timelineService.js";
+import { recordCreatorLearning } from "./creatorLearningService.js";
+import {
+  assertRenderCapacity,
+  logAccountActivity,
+} from "./accountService.js";
 import { timelineAssetIds, validateTimeline } from "./timelineValidator.js";
 import type { CaptionSegment, RenderSettings } from "./renderEngine.js";
 
@@ -123,6 +128,12 @@ export function validateSettings(settings: RenderSettings): RenderSettings {
   if (settings.enhanceAudio !== undefined && typeof settings.enhanceAudio !== "boolean") {
     throw new HttpError(400, "INVALID_RENDER_SETTINGS", "enhanceAudio must be a boolean");
   }
+  if (
+    settings.quality !== undefined &&
+    !["draft", "standard", "high", "master"].includes(settings.quality)
+  ) {
+    throw new HttpError(400, "INVALID_RENDER_SETTINGS", "quality is invalid");
+  }
   if (settings.burnInCaptions && format !== "mp4") {
     throw new HttpError(400, "INVALID_RENDER_SETTINGS", "burnInCaptions requires the mp4 format");
   }
@@ -135,6 +146,7 @@ export function validateSettings(settings: RenderSettings): RenderSettings {
     ...(width !== undefined && { width }),
     ...(height !== undefined && { height }),
     ...(settings.enhanceAudio && { enhanceAudio: true }),
+    ...(settings.quality && { quality: settings.quality }),
     ...(settings.burnInCaptions && {
       burnInCaptions: true,
       captionAssetId: settings.captionAssetId,
@@ -195,6 +207,7 @@ export async function createRenderJob(
     if (authorized.workspaceId !== scope.workspaceId) {
       throw new HttpError(404, "PROJECT_NOT_FOUND", "Project not found");
     }
+    await assertRenderCapacity(client, userId, settings.quality ?? "standard");
 
     if (idempotencyKey) {
       const existing = await client.query<RenderJobRow>(
@@ -308,6 +321,12 @@ export async function createRenderJob(
         [scope.workspaceId, projectId, job.id, assetId]
       );
     }
+    await recordCreatorLearning(client, userId, timeline);
+    await logAccountActivity(client, userId, "export", "Queued a video export", {
+      exportId: job.id,
+      quality: settings.quality ?? "high",
+      format: settings.format,
+    });
     return mapJob(job);
   });
 }

@@ -10,6 +10,7 @@ export interface SearchHit {
   end: number;
   text: string;
   score: number;
+  source?: "transcript" | "visual";
 }
 
 interface CreativeToolsProps {
@@ -27,6 +28,8 @@ const STYLES = [
   { id: "paper", name: "Paper" },
 ];
 
+const VOICES = ["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"];
+
 export default function CreativeTools({
   projectId,
   canEdit,
@@ -40,6 +43,9 @@ export default function CreativeTools({
   const [script, setScript] = useState("");
   const [style, setStyle] = useState("midnight");
   const [generating, setGenerating] = useState(false);
+  const [generateVisuals, setGenerateVisuals] = useState(false);
+  const [narrate, setNarrate] = useState(false);
+  const [voice, setVoice] = useState("alloy");
   const [error, setError] = useState("");
   const base = `${API}/api/v1/projects/${encodeURIComponent(projectId)}`;
 
@@ -82,7 +88,11 @@ export default function CreativeTools({
       const data = await call<{ asset: { id: string } }>("/script-to-video", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ script, style }),
+        body: JSON.stringify({
+          script,
+          style,
+          generation: { generateVisuals, narrate, voice },
+        }),
       });
       setScript("");
       onScriptVideoCreated(data.asset.id);
@@ -96,7 +106,7 @@ export default function CreativeTools({
   return (
     <section className="creative-tools" aria-label="Search and script to video">
       <form className="creative-form" onSubmit={(event) => void search(event)}>
-        <label htmlFor="transcript-search">Search spoken words</label>
+        <label htmlFor="transcript-search">Search words and visuals</label>
         <div className="creative-row">
           <input
             id="transcript-search"
@@ -112,7 +122,7 @@ export default function CreativeTools({
       </form>
       {hits && hits.length === 0 && (
         <p className="editor-muted">
-          No matches. Only media with generated subtitles can be searched.
+          No matches. Generate subtitles or index visual content first.
         </p>
       )}
       {hits && hits.length > 0 && (
@@ -121,6 +131,7 @@ export default function CreativeTools({
             <li key={`${hit.assetId}-${hit.start}`}>
               <div>
                 <strong title={hit.filename}>{hit.filename}</strong>
+                {hit.source && <span>{hit.source}</span>}
                 <span>
                   {formatTime(hit.start)} – {formatTime(hit.end)}
                 </span>
@@ -152,7 +163,7 @@ export default function CreativeTools({
             onChange={(event) => setScript(event.target.value)}
             placeholder="Paste a script. Paragraphs become title-card scenes."
           />
-          <div className="creative-row">
+          <div className="creative-options">
             <select
               aria-label="Scene style"
               value={style}
@@ -172,8 +183,38 @@ export default function CreativeTools({
               {generating ? "Rendering scenes..." : "Create video"}
             </button>
           </div>
+          <div className="creative-row">
+            <label className="editor-checkbox">
+              <input
+                type="checkbox"
+                checked={generateVisuals}
+                onChange={(event) => setGenerateVisuals(event.target.checked)}
+              />
+              Generate AI visuals
+            </label>
+            <label className="editor-checkbox">
+              <input
+                type="checkbox"
+                checked={narrate}
+                onChange={(event) => setNarrate(event.target.checked)}
+              />
+              Add AI narration
+            </label>
+            <select
+              aria-label="Narration voice"
+              value={voice}
+              disabled={!narrate}
+              onChange={(event) => setVoice(event.target.value)}
+            >
+              {VOICES.map((option) => (
+                <option key={option} value={option}>
+                  {option[0]?.toUpperCase()}{option.slice(1)}
+                </option>
+              ))}
+            </select>
+          </div>
           <p className="editor-muted">
-            Creates a text-scene video with silent audio. No AI-generated visuals or voice.
+            AI visuals and narration use the configured media provider and may incur usage costs.
           </p>
         </form>
       )}

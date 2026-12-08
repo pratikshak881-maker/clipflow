@@ -3,6 +3,9 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { API } from "./api";
 import CinematicIntro from "./CinematicIntro";
+import GalaxyBackdrop from "./GalaxyBackdrop";
+import AccountHub from "./AccountHub";
+import type { AccountPage } from "./AccountHub";
 import CollaborationPanel from "./CollaborationPanel";
 import CreatorPreferences from "./CreatorPreferences";
 import CreatorMemory from "./CreatorMemory";
@@ -79,6 +82,7 @@ interface AssistantConversation {
 
 function App() {
   const [showIntro, setShowIntro] = useState(true);
+  const [accountPage, setAccountPage] = useState<AccountPage | "studio">("dashboard");
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authMode, setAuthMode] = useState<"login" | "register" | "forgot" | "reset">(
@@ -125,7 +129,7 @@ function App() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [error, setError] = useState("");
   const handleSessionExpired = useCallback(() => {
-    setError("Your session has expired. Please sign in again.");
+    setError("");
     setUser(null);
   }, []);
   const handleInvitationAccepted = useCallback((joinedWorkspaceId: string) => {
@@ -177,7 +181,7 @@ function App() {
         });
         const workspaceData = await workspaceResponse.json();
         if (workspaceResponse.status === 401) {
-          setError("Your session has expired. Please sign in again.");
+          setError("");
           setUser(null);
           return;
         }
@@ -203,7 +207,7 @@ function App() {
         });
         const projectsData = await projectsResponse.json();
         if (projectsResponse.status === 401) {
-          setError("Your session has expired. Please sign in again.");
+          setError("");
           setUser(null);
           return;
         }
@@ -222,7 +226,7 @@ function App() {
           });
           const createData = await createResponse.json();
           if (createResponse.status === 401) {
-            setError("Your session has expired. Please sign in again.");
+            setError("");
             setUser(null);
             return;
           }
@@ -553,6 +557,7 @@ function App() {
       setAssistantWorkflow(null);
       setAssistantConversation([]);
       setAssistantError("");
+      setAccountPage(authMode === "register" ? "profile" : "dashboard");
       setUser(data.user);
       setPassword("");
     } catch (authError) {
@@ -677,12 +682,20 @@ function App() {
   const thumbnailName = job?.thumbnail?.split(/[\\/]/).pop();
 
   if (showIntro) {
-    return <CinematicIntro onFinish={() => setShowIntro(false)} />;
+    return (
+      <CinematicIntro
+        onFinish={() => {
+          setShowIntro(false);
+          window.setTimeout(() => window.scrollTo({ top: 0, left: 0 }), 0);
+        }}
+      />
+    );
   }
 
   if (authLoading) {
     return (
-      <main className="app">
+      <main className="app app-cosmic">
+        <GalaxyBackdrop intensity="subtle" />
         <nav className="navbar">
           <div className="brand">CLIP<span>FLOW</span></div>
           <div className="nav-label">VIDEO PROCESSING PLATFORM</div>
@@ -694,15 +707,25 @@ function App() {
 
   if (!user) {
     return (
-      <main className="app">
+      <main className="app app-cosmic auth-universe">
+        <GalaxyBackdrop intensity="immersive" />
         <nav className="navbar">
           <div className="brand">CLIP<span>FLOW</span></div>
           <div className="nav-label">VIDEO PROCESSING PLATFORM</div>
         </nav>
-        <section className="hero">
-          <div className="eyebrow">YOUR VIDEO WORKFLOW, SIMPLIFIED</div>
-          <h1>Turn videos into <span>possibilities.</span></h1>
-          <p>Sign in to securely access your workspaces and video projects.</p>
+        <section className="hero hero-auth">
+          <div className="eyebrow">AI VIDEO CREATION UNIVERSE</div>
+          <h1>Enter the next dimension of <span>storytelling.</span></h1>
+          <p>
+            One cinematic workspace for directing, editing, reframing, narrating,
+            and delivering extraordinary video.
+          </p>
+          <div className="hero-capabilities" aria-label="Platform capabilities">
+            <span>AI direction</span>
+            <span>Precision editing</span>
+            <span>Generative media</span>
+            <span>Team collaboration</span>
+          </div>
         </section>
         <form className="auth-card" onSubmit={handleAuthentication}>
           <div className="section-heading">
@@ -795,14 +818,15 @@ function App() {
             </button>
           </p>
         </form>
-        <footer>CLIPFLOW · Video processing made simple.</footer>
+        <footer>CLIPFLOW · Create beyond the frame.</footer>
       </main>
     );
   }
 
   if (scopeLoading || !projectId) {
     return (
-      <main className="app">
+      <main className="app app-cosmic">
+        <GalaxyBackdrop intensity="subtle" />
         <nav className="navbar">
           <div className="brand">CLIP<span>FLOW</span></div>
           <button className="nav-action" onClick={handleLogout}>Sign out</button>
@@ -813,10 +837,55 @@ function App() {
   }
 
   return (
-    <main className="app">
+    <main className="app app-cosmic studio-universe">
+      <GalaxyBackdrop intensity="subtle" />
       <nav className="navbar">
         <div className="brand">CLIP<span>FLOW</span></div>
         <div className="nav-user">
+          <div className="product-nav" aria-label="Application pages">
+            <button
+              type="button"
+              className={accountPage === "dashboard" ? "active" : ""}
+              onClick={() => setAccountPage("dashboard")}
+            >
+              Dashboard
+            </button>
+            <button
+              type="button"
+              className={accountPage === "profile" ? "active" : ""}
+              onClick={() => setAccountPage("profile")}
+            >
+              Profile
+            </button>
+            <button
+              type="button"
+              className={accountPage === "history" ? "active" : ""}
+              onClick={() => setAccountPage("history")}
+            >
+              History
+            </button>
+            <button
+              type="button"
+              className={accountPage === "subscription" ? "active" : ""}
+              onClick={() => setAccountPage("subscription")}
+            >
+              Plans
+            </button>
+            <button
+              type="button"
+              className={accountPage === "settings" ? "active" : ""}
+              onClick={() => setAccountPage("settings")}
+            >
+              Settings
+            </button>
+            <button
+              type="button"
+              className={accountPage === "studio" ? "active" : ""}
+              onClick={() => setAccountPage("studio")}
+            >
+              Studio
+            </button>
+          </div>
           {workspaces.length > 1 && (
             <label className="workspace-picker">
               Workspace
@@ -859,6 +928,17 @@ function App() {
         </div>
       </nav>
 
+      {accountPage !== "studio" && (
+        <AccountHub
+          page={accountPage}
+          onPageChange={setAccountPage}
+          onOpenStudio={() => setAccountPage("studio")}
+          onSessionExpired={handleSessionExpired}
+        />
+      )}
+
+      {accountPage === "studio" && (
+      <>
       <form className="new-project-form" onSubmit={createProject}>
         <label htmlFor="new-project-title">Create project</label>
         <input
@@ -879,10 +959,10 @@ function App() {
         {projectError && <p className="error" role="alert">{projectError}</p>}
       </form>
 
-      <section className="hero">
-        <div className="eyebrow">YOUR VIDEO WORKFLOW, SIMPLIFIED</div>
-        <h1>Turn videos into <span>possibilities.</span></h1>
-        <p>Upload your video. Let CLIPFLOW process it and generate its thumbnail automatically.</p>
+      <section className="hero studio-hero">
+        <div className="eyebrow">CLIPFLOW PRODUCTION STUDIO</div>
+        <h1>Direct your next <span>visual universe.</span></h1>
+        <p>Organize footage, collaborate, direct AI, and deliver your story from one workspace.</p>
       </section>
 
       <section className="workspace">
@@ -1026,8 +1106,8 @@ function App() {
         </div>
         <p className="assistant-note">
           Ask for timeline edits in natural language. The assistant uses your project timeline and
-          only applies validated editing operations. Generate subtitles from a media asset to make
-          its transcript available to the assistant; it cannot analyze video scenes.
+          only applies validated editing operations. Generate subtitles for spoken context and index
+          visual content for scene-aware search and style guidance.
         </p>
         <form className="assistant-form" onSubmit={handleAssistantSubmit}>
           <label htmlFor="assistant-prompt">What would you like to change?</label>
@@ -1141,6 +1221,8 @@ function App() {
       </section>
 
       <footer>CLIPFLOW · Video processing made simple.</footer>
+      </>
+      )}
     </main>
   );
 }

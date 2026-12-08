@@ -13,6 +13,7 @@ import { getProjectTimeline, performAssistantTimelineOperations } from "./timeli
 import { logger } from "../utils/logger.js";
 import { getCreatorPreferences } from "./creatorPreferenceService.js";
 import { listCreatorMemories } from "./creatorMemoryService.js";
+import { listLearnedPreferences } from "./creatorLearningService.js";
 import { createRenderJob, getRenderJob } from "./renderService.js";
 import { getAnalysisContext } from "./mediaAnalysisService.js";
 import { analyzeTranscript } from "./transcriptInsights.js";
@@ -291,6 +292,7 @@ function projectContext(
   captions: Record<string, unknown>[],
   creatorPreferences: Awaited<ReturnType<typeof getCreatorPreferences>> & {
     memoryNotes?: string[];
+    learnedPreferences?: Awaited<ReturnType<typeof listLearnedPreferences>>;
   },
   mediaAnalysis: Record<string, unknown>[]
 ): string {
@@ -362,6 +364,7 @@ Supported editing mappings:
 - Long-video summaries: summarize only transcript/caption text provided in context. Without it, ask for a transcript rather than summarize unseen content.
 - Shorts/Reels: select scenes only from user-specified time ranges, supplied transcript/caption context, or measured mediaAnalysis entries (transcriptInsightsFor.shortCandidates are heuristic, sentence-aligned windows ranked by speech density; chapters are pause-based and titled with their first words, not semantic summaries). Ask for ranges/context when no semantic media content is supplied. Use setCanvas with 1080x1920 and fitMode cover for requested vertical output; do not claim that a platform post was published.
 - Vertical conversion: setCanvas may use 1080x1920 (vertical), 1920x1080 (landscape), or 1080x1080 (square), with contain or cover fitting.
+- Animated graphics: use animate with x, y, scale, opacity, rotation, or volume to create bounded motion; keyframes are interpolated during export. Prefer fade or slide keyframes for title overlays.
 - Hooks/captions: write new overlay copy only when requested. Use textOverlay for a hook and subtitles for timed captions; do not present marketing copy as a transcript.
 - Music/audio editing: use only existing asset IDs with replaceAudio/mixAudio, and use fade for fades. Ask which asset to use when the request does not identify one.
 
@@ -560,11 +563,14 @@ export async function processAssistantWorkflow(
       .filter((entry) => entry !== null);
     mediaAnalysis.push(...transcriptInsights.map((entry) => ({ transcriptInsightsFor: entry })));
     const memoryNotes = (await listCreatorMemories(workflow.user_id).catch(() => [])).slice(0, 10);
+      const learnedPreferences = (
+        await listLearnedPreferences(workflow.user_id).catch(() => [])
+      ).filter((preference) => preference.confidence >= 0.25);
     const provider = providerFactory();
     const messages: AiMessage[] = [
       {
         role: "system",
-        content: `${assistantInstructions}\nCurrent project context JSON:\n${projectContext(project, timeline, media, captions, { ...creatorPreferences, memoryNotes: memoryNotes.map((note) => note.content) }, mediaAnalysis)}`,
+        content: `${assistantInstructions}\nCurrent project context JSON:\n${projectContext(project, timeline, media, captions, { ...creatorPreferences, memoryNotes: memoryNotes.map((note) => note.content), learnedPreferences }, mediaAnalysis)}`,
       },
       ...priorMessages,
       { role: "user", content: workflow.prompt_text },

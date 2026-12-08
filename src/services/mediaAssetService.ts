@@ -3,6 +3,10 @@ import type { PoolClient } from "pg";
 import { pool } from "../config/database.js";
 import { HttpError } from "../middleware/errorHandler.js";
 import type { WorkspaceRole } from "./authorizationService.js";
+import {
+  assertStorageCapacity,
+  logAccountActivity,
+} from "./accountService.js";
 
 export interface MediaUploadInput {
   userId: string;
@@ -125,6 +129,7 @@ export async function createMediaAsset(
       input.workspaceId,
       input.projectId
     );
+    await assertStorageCapacity(client, input.userId, input.sizeBytes);
     const result = await client.query(
       `INSERT INTO media_assets
          (workspace_id, project_id, uploaded_by, original_filename,
@@ -144,6 +149,11 @@ export async function createMediaAsset(
     );
     const asset = result.rows[0];
     if (!asset) throw new Error("Media asset creation returned no row");
+    await logAccountActivity(client, input.userId, "media", "Added media to a project", {
+      assetId: asset.id,
+      filename: input.originalFilename,
+      sizeBytes: input.sizeBytes,
+    });
 
     if (input.mediaKind === "video") {
       const videoStream = metadata.streams.find(

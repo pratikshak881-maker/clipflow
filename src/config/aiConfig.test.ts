@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   resolveAiConfiguration,
   resolveGroqTranscriptionConfiguration,
+  resolveMediaGenerationConfiguration,
 } from "./aiConfig.js";
 
 const baseConfiguration = {
@@ -247,5 +248,35 @@ test("Groq transcription configuration keeps Whisper separate from the chat mode
       baseUrl: "https://api.groq.com/openai/v1",
     }),
     /GROQ_TRANSCRIPTION_MODEL has an invalid or missing model identifier/
+  );
+});
+
+test("media generation configuration is optional and validates separate models", () => {
+  const disabled = resolveMediaGenerationConfiguration({
+    baseUrl: "https://api.openai.com/v1",
+  });
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.imageModel, "gpt-image-1");
+  assert.equal(disabled.speechModel, "gpt-4o-mini-tts");
+
+  const enabled = resolveMediaGenerationConfiguration({
+    apiKey: "media-test-key",
+    imageModel: "image-model",
+    speechModel: "speech-model",
+    visionModel: "vision-model",
+    embeddingModel: "embedding-model",
+    defaultVoice: "nova",
+    baseUrl: "https://api.openai.com/v1",
+  });
+  assert.equal(enabled.enabled, true);
+  assert.equal(enabled.defaultVoice, "nova");
+  assert.equal(enabled.visionModel, "vision-model");
+  assert.equal(enabled.embeddingModel, "embedding-model");
+  assert.throws(
+    () => resolveMediaGenerationConfiguration({
+      baseUrl: "https://api.openai.com/v1",
+      imageModel: "invalid model",
+    }),
+    /AI_IMAGE_MODEL/
   );
 });

@@ -9,6 +9,8 @@ node_modules/
 dist/
 uploads/
 outputs/
+test-results/
+playwright-report/
 thumbnails/
 *.log
 .DS_Store
